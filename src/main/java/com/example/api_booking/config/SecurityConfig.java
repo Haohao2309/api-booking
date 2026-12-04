@@ -61,7 +61,12 @@ public class SecurityConfig {
                         "/api/v1/rooms",
                         "/api/v1/rooms/*",
                         "/api/v1/services",
-                        "/api/v1/suggestions")
+                        "/api/v1/suggestions",
+                        "/api/v1/hotels",
+                        "/api/v1/hotels/*",
+                        "/api/v1/hotels/*/room-types",
+                        "/api/v1/room-types/*",
+                        "/api/v1/destinations")
                     .permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/rooms", "/api/rooms/*")
                     .permitAll()
