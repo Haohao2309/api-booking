@@ -248,6 +248,36 @@ public class BookingRepository {
         type.timezone());
   }
 
+  /** PENDING → CONFIRMED; false when another request changed the booking first. */
+  public boolean confirm(long id, long actor) {
+    return db.update(
+            "update bookings set status='CONFIRMED',confirmed_by=?,confirmed_at=current_timestamp"
+                + " where id=? and status='PENDING'",
+            actor,
+            id)
+        == 1;
+  }
+
+  /** CONFIRMED → CHECKED_IN. */
+  public boolean checkIn(long id, long actor) {
+    return db.update(
+            "update bookings set status='CHECKED_IN',checked_in_at=current_timestamp,checked_in_by=?"
+                + " where id=? and status='CONFIRMED'",
+            actor,
+            id)
+        == 1;
+  }
+
+  /** CHECKED_IN → COMPLETED (guest has checked out). */
+  public boolean checkOut(long id, long actor) {
+    return db.update(
+            "update bookings set status='COMPLETED',checked_out_at=current_timestamp,checked_out_by=?"
+                + " where id=? and status='CHECKED_IN'",
+            actor,
+            id)
+        == 1;
+  }
+
   public boolean cancel(long id, long actor, String reason, Collection<String> from) {
     List<Object> args = new ArrayList<>(List.of(actor, reason, id));
     args.addAll(from);

@@ -182,20 +182,88 @@ public class BookingService {
   }
 
   /** Customer cancels their own PENDING/CONFIRMED booking before the check-in time. */
+  /**
+   * Owner: PENDING/CONFIRMED before the check-in time. Staff: PENDING/CONFIRMED at any time (for
+   * example a guest who calls the hotel or never arrives), with a reason.
+   */
   @Transactional
-  public BookingDetail cancelMine(long id, String reason) {
-    var customer = users.current();
-    var b = bookings.find(id, true).filter(x -> x.customerId() == customer.id()).orElseThrow(BookingService::missing);
+  public BookingDetail cancel(long id, String reason) {
+    var actor = users.current();
+    boolean staff = isStaff(actor.id());
+    var b = bookings.find(id, true).filter(x -> staff || x.customerId() == actor.id()).orElseThrow(BookingService::missing);
     if (!CUSTOMER_CANCELLABLE.contains(b.status()))
       throw BusinessException.conflict("Đơn ở trạng thái này không thể hủy");
-    if (b.arrivalAt() != null && !Instant.now().isBefore(b.arrivalAt()))
+    boolean owner = b.customerId() == actor.id();
+    String why = reason == null || reason.isBlank() ? null : reason.strip();
+    if (!owner || staff) {
+      if (why == null) throw BusinessException.invalid("Nhân viên hủy đơn phải ghi lý do");
+    } else if (b.arrivalAt() != null && !Instant.now().isBefore(b.arrivalAt())) {
       throw BusinessException.conflict("Đã quá giờ nhận phòng, vui lòng liên hệ khách sạn");
-    String why = reason == null || reason.isBlank() ? "Khách hàng hủy" : reason.strip();
-    if (!bookings.cancel(id, customer.id(), why, CUSTOMER_CANCELLABLE))
+    }
+    if (why == null) why = "Khách hàng hủy";
+    if (!bookings.cancel(id, actor.id(), why, CUSTOMER_CANCELLABLE))
       throw BusinessException.conflict("Đơn đã đổi trạng thái, vui lòng tải lại");
     inventory.release(id);
-    userRows.audit(customer.id(), "BOOKING_CANCELLED", id);
-    return detail(bookings.find(id, false).orElseThrow(), customer.id(), false);
+    userRows.audit(actor.id(), owner && !staff ? "BOOKING_CANCELLED" : "BOOKING_CANCELLED_BY_STAFF", id);
+    return detail(bookings.find(id, false).orElseThrow(), actor.id(), staff);
+  }
+
+  /** All bookings for ADMIN and RECEPTIONIST; filters by status, hotel, code or guest email. */
+  public PageResponse<BookingSummary> list(PageQuery p, String status, Long hotelId, String q) {
+    staff();
+    String query = q == null || q.isBlank() ? null : q.strip();
+    if (query != null && query.length() > 320) throw BusinessException.invalid("Từ khóa quá dài");
+    return map(bookings.list(p, null, status(status), hotelId, query));
+  }
+
+  @Transactional
+  public BookingDetail confirm(long id) {
+    var actor = staff();
+    var b = bookings.find(id, true).orElseThrow(BookingService::missing);
+    if (!"PENDING".equals(b.status()) || !bookings.confirm(id, actor.id()))
+      throw BusinessException.conflict("Chỉ xác nhận được đơn đang chờ xác nhận");
+    inventory.confirm(id);
+    userRows.audit(actor.id(), "BOOKING_CONFIRMED", id);
+    return detail(bookings.find(id, false).orElseThrow(), actor.id(), true);
+  }
+
+  /** From the check-in date (hotel time) until the day before check-out. */
+  @Transactional
+  public BookingDetail checkIn(long id) {
+    var actor = staff();
+    var b = bookings.find(id, true).orElseThrow(BookingService::missing);
+    if (!"CONFIRMED".equals(b.status()))
+      throw BusinessException.conflict("Chỉ nhận phòng cho đơn đã xác nhận");
+    LocalDate today = LocalDate.now(zone(b));
+    if (today.isBefore(b.checkIn()))
+      throw BusinessException.conflict("Chưa tới ngày nhận phòng " + b.checkIn());
+    if (!today.isBefore(b.checkOut()))
+      throw BusinessException.conflict("Đã qua ngày trả phòng, không thể nhận phòng");
+    if (!bookings.checkIn(id, actor.id())) throw BusinessException.conflict("Đơn đã đổi trạng thái, vui lòng tải lại");
+    userRows.audit(actor.id(), "BOOKING_CHECKED_IN", id);
+    return detail(bookings.find(id, false).orElseThrow(), actor.id(), true);
+  }
+
+  /** Any time after check-in; nights from today on are freed when the guest leaves early. */
+  @Transactional
+  public BookingDetail checkOut(long id) {
+    var actor = staff();
+    var b = bookings.find(id, true).orElseThrow(BookingService::missing);
+    if (!"CHECKED_IN".equals(b.status()) || !bookings.checkOut(id, actor.id()))
+      throw BusinessException.conflict("Chỉ trả phòng cho đơn đang lưu trú");
+    inventory.releaseFrom(id, LocalDate.now(zone(b)));
+    userRows.audit(actor.id(), "BOOKING_CHECKED_OUT", id);
+    return detail(bookings.find(id, false).orElseThrow(), actor.id(), true);
+  }
+
+  private UserRepository.UserRow staff() {
+    var actor = users.current();
+    if (!isStaff(actor.id())) throw new BusinessException(403, "ACCESS_DENIED", "Không có quyền thực hiện");
+    return actor;
+  }
+
+  private static ZoneId zone(BookingRow b) {
+    return ZoneId.of(b.timezone() == null ? "Asia/Ho_Chi_Minh" : b.timezone());
   }
 
   boolean isStaff(long user) {
@@ -230,8 +298,16 @@ public class BookingService {
   List<String> actions(BookingRow b, long viewer, boolean staff) {
     List<String> out = new ArrayList<>();
     boolean beforeArrival = b.arrivalAt() == null || Instant.now().isBefore(b.arrivalAt());
-    if (b.customerId() == viewer && CUSTOMER_CANCELLABLE.contains(b.status()) && beforeArrival)
+    if (staff) {
+      LocalDate today = LocalDate.now(zone(b));
+      if ("PENDING".equals(b.status())) out.add("CONFIRM");
+      if ("CONFIRMED".equals(b.status()) && !today.isBefore(b.checkIn()) && today.isBefore(b.checkOut()))
+        out.add("CHECK_IN");
+      if ("CHECKED_IN".equals(b.status())) out.add("CHECK_OUT");
+      if (CUSTOMER_CANCELLABLE.contains(b.status())) out.add("CANCEL");
+    } else if (b.customerId() == viewer && CUSTOMER_CANCELLABLE.contains(b.status()) && beforeArrival) {
       out.add("CANCEL");
+    }
     return out;
   }
 
