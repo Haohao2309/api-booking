@@ -40,6 +40,8 @@ public class InventoryRepository {
       LocalDate start,
       LocalDate end,
       Instant expires) {
+    // expires null: held until staff confirm or someone cancels (no payment hold yet).
+    java.sql.Timestamp until = expires == null ? null : java.sql.Timestamp.from(expires);
     int nights = Math.toIntExact(java.time.temporal.ChronoUnit.DAYS.between(start, end));
     long line =
         InsertSupport.insert(
@@ -68,13 +70,13 @@ public class InventoryRepository {
             room,
             day,
             line,
-            java.sql.Timestamp.from(expires));
+            until);
       else if (db.update(
               "update room_inventory set"
                   + " state='HELD',booking_room_id=?,hold_expires_at=?,version=version+1,updated_at=current_timestamp"
                   + " where room_id=? and stay_date=? and state='AVAILABLE'",
               line,
-              java.sql.Timestamp.from(expires),
+              until,
               room,
               day)
           != 1) throw new BusinessException(409, "ROOM_NOT_AVAILABLE", "Phòng không còn trống");

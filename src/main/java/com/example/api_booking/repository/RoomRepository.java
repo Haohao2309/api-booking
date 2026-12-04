@@ -134,7 +134,7 @@ public class RoomRepository {
     if (start != null) {
       where +=
           " and not exists(select 1 from bookings b where b.room_id=rooms.id and b.status in"
-              + " ('PENDING','CONFIRMED') and (b.hold_expires_at is null or"
+              + " ('PENDING','CONFIRMED','CHECKED_IN') and (b.hold_expires_at is null or"
               + " b.hold_expires_at>current_timestamp) and b.check_in<? and b.check_out>?)";
       args.add(end);
       args.add(start);

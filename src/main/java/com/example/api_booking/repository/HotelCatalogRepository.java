@@ -74,7 +74,7 @@ public class HotelCatalogRepository {
   private static final String SELLABLE =
       " r.room_type_id=t.id and not r.locked"
           + " and not exists(select 1 from bookings b where b.room_id=r.id and b.status in"
-          + " ('PENDING','CONFIRMED') and (b.hold_expires_at is null or"
+          + " ('PENDING','CONFIRMED','CHECKED_IN') and (b.hold_expires_at is null or"
           + " b.hold_expires_at>current_timestamp) and b.check_in<? and b.check_out>?)"
           + " and not exists(select 1 from room_inventory i where i.room_id=r.id and"
           + " i.stay_date>=? and i.stay_date<? and i.state<>'AVAILABLE' and (i.hold_expires_at"

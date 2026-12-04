@@ -279,3 +279,66 @@ Hệ thống bán **nhiều khách sạn**. Khách tìm khách sạn theo điể
 - Dịch vụ và điểm đến gần của một khách sạn: `GET /api/v1/services?hotelId=`, `GET /api/v1/suggestions?hotelId=` (mục 9).
 - `GET /api/v1/rooms` (mục 9) vẫn giữ để tương thích; giao diện khách dùng `hotels` và `room-types`.
 - Đã bỏ `GET /api/v1/hotel`, `GET /api/v1/room-types` (bản một khách sạn, chưa phát hành) và biến `APP_HOTEL_ID`.
+
+## 11. Đặt phòng — khách hàng (04/12/2026)
+
+Đặt theo **loại phòng**: khách chọn loại phòng, kỳ lưu trú `[checkIn, checkOut)`, số khách, số phòng và dịch vụ. Server chọn phòng cụ thể, tính toàn bộ tiền và giữ phòng. Client không gửi giá, trạng thái hay userId.
+
+Trạng thái đơn: `PENDING` (chờ khách sạn xác nhận) → `CONFIRMED` → `CHECKED_IN` → `COMPLETED` (đã trả phòng); `CANCELLED`; `EXPIRED` dành cho giữ chỗ chờ thanh toán ở giai đoạn sau. Đơn `PENDING`, `CONFIRMED`, `CHECKED_IN` chiếm phòng.
+
+### POST /api/v1/bookings — CUSTOMER
+
+Header bắt buộc `Idempotency-Key` (8–100 ký tự `A-Z a-z 0-9 - _`), cần CSRF.
+
+```json
+{
+  "roomTypeId": 12,
+  "checkIn": "2026-12-20",
+  "checkOut": "2026-12-22",
+  "guests": 2,
+  "rooms": 1,
+  "services": [{ "serviceId": 5, "quantity": 2 }],
+  "note": "Phòng tầng cao nếu có"
+}
+```
+
+- `rooms` 1–10; `guests` từ `rooms` đến `sức chứa × rooms`; kỳ lưu trú 1–30 đêm, nhận phòng từ hôm nay theo múi giờ khách sạn; dịch vụ phải thuộc khách sạn của loại phòng và đang mở bán, không trùng; `quantity` 0,01–1000; `note` ≤ 500 ký tự.
+- Giá: `giá loại phòng × số đêm × số phòng + Σ(đơn giá dịch vụ × số lượng)`. Giá được chốt vào đơn.
+- 201 khi tạo mới; 200 trả lại đúng đơn cũ nếu cùng khách gửi lại cùng `Idempotency-Key`.
+- Lỗi: 400 `INVALID_REQUEST`/`VALIDATION_ERROR`; 404 `ROOM_TYPE_NOT_FOUND`; 409 `ROOM_NOT_AVAILABLE` (không đủ phòng trống cho cả kỳ); 409 `STATE_CONFLICT` khi cùng khóa đang được xử lý song song.
+- Đồng thời: khóa các phòng của loại phòng theo thứ tự id rồi kiểm tra lại; `room_inventory` unique `(room_id, stay_date)` chặn lần cuối.
+
+### Dữ liệu đơn (`data`)
+
+```json
+{
+  "booking": {
+    "id": 31, "code": "WBO261204-7K3QXM", "status": "PENDING",
+    "hotelId": 1, "hotelName": "An Hòa Hotel", "roomTypeId": 12, "roomTypeName": "Deluxe",
+    "rooms": 1, "checkIn": "2026-12-20", "checkOut": "2026-12-22", "nights": 2, "guests": 2,
+    "totalPrice": 2300000.00, "currency": "VND",
+    "customerName": "Nguyễn An", "customerEmail": "an@example.com", "createdAt": "…"
+  },
+  "pricePerNight": 1000000.00, "note": null,
+  "cancellationPolicy": "FULL_REFUND_24H_V1", "arrivalAt": "…", "freeCancelUntil": "…", "timezone": "Asia/Ho_Chi_Minh",
+  "confirmedAt": null, "checkedInAt": null, "checkedOutAt": null, "cancelledAt": null, "cancellationReason": null,
+  "rooms": [{ "label": "R201 · Phòng 201", "pricePerNight": 1000000.00, "nights": 2, "subtotal": 2000000.00 }],
+  "services": [{ "serviceId": 5, "name": "Bữa sáng", "unit": "suất", "quantity": 2, "unitPrice": 150000.00, "subtotal": 300000.00 }],
+  "roomsTotal": 2000000.00, "servicesTotal": 300000.00,
+  "actions": ["CANCEL"]
+}
+```
+
+`actions` là thao tác người xem được làm lúc này (gợi ý cho giao diện); server vẫn kiểm tra lại khi nhận thao tác.
+
+### GET /api/v1/bookings/me — CUSTOMER
+
+Query: `page` (0), `size` (10, tối đa 100), `sort` `createdAt|checkIn|id,asc|desc` (mặc định `createdAt,desc`), `status` tùy chọn. Trả trang `booking` tóm tắt (như khối `booking` ở trên).
+
+### GET /api/v1/bookings/{id} — đã đăng nhập
+
+Chủ đơn hoặc nhân viên (ADMIN, RECEPTIONIST). Người khác nhận 404 `BOOKING_NOT_FOUND` để không lộ đơn tồn tại.
+
+### POST /api/v1/bookings/{id}/cancel — chủ đơn
+
+Body tùy chọn `{ "reason": "…" }` (≤ 500). Cho phép khi đơn `PENDING`/`CONFIRMED` và chưa tới giờ nhận phòng. Trả đơn sau khi hủy; giải phóng phòng ngay. 409 `STATE_CONFLICT` nếu trạng thái không cho phép hoặc đã đổi. Hoàn tiền theo `freeCancelUntil` làm ở giai đoạn thanh toán.

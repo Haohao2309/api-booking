@@ -1,60 +1,270 @@
 package com.example.api_booking.repository;
 
 import com.example.api_booking.common.api.*;
-import com.example.api_booking.common.exception.BusinessException;
-import com.example.api_booking.dto.BookingRequest;
-import com.example.api_booking.entity.Booking;
 import java.math.BigDecimal;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalTime;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
+/** Bookings: rows, lists and guarded state changes. Business rules live in BookingService. */
 @Repository
 public class BookingRepository {
   private final JdbcTemplate db;
-  private final NotificationRepository notifications;
 
-  public BookingRepository(JdbcTemplate db, NotificationRepository notifications) {
-    this.notifications = notifications;
+  public BookingRepository(JdbcTemplate db) {
     this.db = db;
   }
 
-  private final org.springframework.jdbc.core.RowMapper<Booking> mapper =
+  public record BookingRow(
+      long id,
+      String code,
+      long customerId,
+      String customerName,
+      String customerEmail,
+      Long hotelId,
+      String hotelName,
+      Long roomTypeId,
+      String roomTypeName,
+      int roomCount,
+      LocalDate checkIn,
+      LocalDate checkOut,
+      int guests,
+      BigDecimal pricePerNight,
+      BigDecimal totalPrice,
+      String currency,
+      String status,
+      String note,
+      String cancellationPolicy,
+      Instant arrivalAt,
+      Instant freeCancelUntil,
+      String timezone,
+      Instant createdAt,
+      Instant confirmedAt,
+      Instant checkedInAt,
+      Instant checkedOutAt,
+      Instant cancelledAt,
+      String cancellationReason) {}
+
+  private static Instant instant(Timestamp t) {
+    return t == null ? null : t.toInstant();
+  }
+
+  private static final RowMapper<BookingRow> MAPPER =
       (r, n) ->
-          new Booking(
+          new BookingRow(
               r.getLong("id"),
-              r.getLong("room_id"),
+              r.getString("booking_code"),
               r.getLong("customer_id"),
-              r.getString("room_name"),
               r.getString("customer_name"),
               r.getString("customer_email"),
+              r.getObject("hotel_id", Long.class),
+              r.getString("hotel_name"),
+              r.getObject("room_type_id", Long.class),
+              r.getString("room_name"),
+              Optional.ofNullable(r.getObject("room_count", Integer.class)).orElse(1),
               r.getObject("check_in", LocalDate.class),
               r.getObject("check_out", LocalDate.class),
               r.getInt("guests"),
               r.getBigDecimal("price_per_night"),
               r.getBigDecimal("total_price"),
+              r.getString("currency"),
               r.getString("status"),
-              r.getString("request_key"));
+              r.getString("note"),
+              r.getString("cancellation_policy_snapshot"),
+              instant(r.getTimestamp("check_in_at")),
+              instant(r.getTimestamp("free_cancel_until")),
+              r.getString("hotel_timezone_snapshot"),
+              instant(r.getTimestamp("created_at")),
+              instant(r.getTimestamp("confirmed_at")),
+              instant(r.getTimestamp("checked_in_at")),
+              instant(r.getTimestamp("checked_out_at")),
+              instant(r.getTimestamp("cancelled_at")),
+              r.getString("cancellation_reason"));
 
-  public Booking find(long id) {
-    return db.query("select * from bookings where id=?", mapper, id).stream()
-        .findFirst()
-        .orElseThrow(BusinessException::missing);
+  private static final String SELECT =
+      "select b.*, h.name hotel_name from bookings b left join hotels h on h.id=b.hotel_id";
+
+  public Optional<BookingRow> find(long id, boolean lock) {
+    // FOR UPDATE cannot follow an outer join on PostgreSQL: lock the booking row first.
+    if (lock) db.query("select id from bookings where id=? for update", (r, n) -> 0, id);
+    return db.query(SELECT + " where b.id=?", MAPPER, id).stream().findFirst();
   }
 
-  public Optional<Booking> byKey(long user, String key) {
-    return db
-        .query("select * from bookings where customer_id=? and request_key=?", mapper, user, key)
+  public Optional<BookingRow> byKey(long customer, String key) {
+    return db.query(SELECT + " where b.customer_id=? and b.request_key=?", MAPPER, customer, key)
         .stream()
         .findFirst();
+  }
+
+  /** Filters are optional; {@code q} matches the booking code or the guest email exactly. */
+  public PageResponse<BookingRow> list(
+      PageQuery p, Long customer, String status, Long hotel, String q) {
+    StringBuilder where = new StringBuilder(" where 1=1");
+    List<Object> args = new ArrayList<>();
+    if (customer != null) {
+      where.append(" and b.customer_id=?");
+      args.add(customer);
+    }
+    if (status != null) {
+      where.append(" and b.status=?");
+      args.add(status);
+    }
+    if (hotel != null) {
+      where.append(" and b.hotel_id=?");
+      args.add(hotel);
+    }
+    if (q != null) {
+      where.append(" and (upper(b.booking_code)=upper(?) or lower(b.customer_email)=lower(?))");
+      args.add(q);
+      args.add(q);
+    }
+    long count =
+        db.queryForObject(
+            "select count(*) from bookings b" + where, Long.class, args.toArray());
+    args.add(p.size());
+    args.add(p.offset());
+    return PageResponse.of(
+        db.query(
+            SELECT + where + " order by b." + p.order().replace(", id", ", b.id") + " limit ? offset ?",
+            MAPPER,
+            args.toArray()),
+        p.page(),
+        p.size(),
+        count);
+  }
+
+  public record RoomType(
+      long id,
+      long hotelId,
+      String name,
+      int capacity,
+      BigDecimal basePrice,
+      String policy,
+      String timezone,
+      LocalTime checkInTime) {}
+
+  public Optional<RoomType> roomType(long id) {
+    return db.query(
+            "select t.*, h.cancellation_policy, h.timezone, h.check_in_time from room_types t join"
+                + " hotels h on h.id=t.hotel_id where t.id=? and t.active=true",
+            (r, n) ->
+                new RoomType(
+                    r.getLong("id"),
+                    r.getLong("hotel_id"),
+                    r.getString("name"),
+                    r.getInt("capacity"),
+                    r.getBigDecimal("base_price"),
+                    r.getString("cancellation_policy"),
+                    r.getString("timezone"),
+                    r.getObject("check_in_time", LocalTime.class)),
+            id)
+        .stream()
+        .findFirst();
+  }
+
+  /**
+   * Locks every unlocked room of the type (in id order, so concurrent bookings queue instead of
+   * deadlocking) and returns the ones free for every night of [start, end). Same rule as the
+   * catalog's availability count.
+   */
+  public List<Long> lockFreeRooms(long roomType, LocalDate start, LocalDate end) {
+    List<Long> rooms =
+        db.queryForList(
+            "select id from rooms where room_type_id=? and locked=false order by id for update",
+            Long.class,
+            roomType);
+    List<Long> free = new ArrayList<>();
+    for (long room : rooms) {
+      long busy =
+          db.queryForObject(
+              "select (select count(*) from bookings b where b.room_id=? and b.status in"
+                  + " ('PENDING','CONFIRMED','CHECKED_IN') and (b.hold_expires_at is null or"
+                  + " b.hold_expires_at>current_timestamp) and b.check_in<? and b.check_out>?)"
+                  + " + (select count(*) from room_inventory i where i.room_id=? and"
+                  + " i.stay_date>=? and i.stay_date<? and i.state<>'AVAILABLE' and"
+                  + " (i.hold_expires_at is null or i.hold_expires_at>current_timestamp))",
+              Long.class,
+              room,
+              end,
+              start,
+              room,
+              start,
+              end);
+      if (busy == 0) free.add(room);
+    }
+    return free;
+  }
+
+  public String roomLabel(long room) {
+    return db.queryForObject("select code || ' · ' || name from rooms where id=?", String.class, room);
+  }
+
+  public long create(
+      long customer,
+      String name,
+      String email,
+      RoomType type,
+      long firstRoom,
+      int rooms,
+      LocalDate checkIn,
+      LocalDate checkOut,
+      int guests,
+      BigDecimal total,
+      String key,
+      String code,
+      String note,
+      Instant arrival,
+      Instant freeUntil) {
+    return InsertSupport.insert(
+        db,
+        "insert into bookings(room_id,customer_id,customer_name,customer_email,room_name,check_in,"
+            + "check_out,guests,price_per_night,total_price,request_key,booking_code,hotel_id,"
+            + "room_type_id,room_count,note,cancellation_policy_snapshot,check_in_at,"
+            + "free_cancel_until,hotel_timezone_snapshot) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        firstRoom,
+        customer,
+        name,
+        email,
+        type.name(),
+        checkIn,
+        checkOut,
+        guests,
+        type.basePrice(),
+        total,
+        key,
+        code,
+        type.hotelId(),
+        type.id(),
+        rooms,
+        note,
+        type.policy(),
+        Timestamp.from(arrival),
+        Timestamp.from(freeUntil),
+        type.timezone());
+  }
+
+  public boolean cancel(long id, long actor, String reason, Collection<String> from) {
+    List<Object> args = new ArrayList<>(List.of(actor, reason, id));
+    args.addAll(from);
+    return db.update(
+            "update bookings set status='CANCELLED',cancelled_at=current_timestamp,cancelled_by=?,"
+                + "cancellation_reason=?,hold_expires_at=null where id=? and status in ("
+                + String.join(",", Collections.nCopies(from.size(), "?"))
+                + ")",
+            args.toArray())
+        == 1;
   }
 
   public boolean overlaps(long room, LocalDate start, LocalDate end, long exclude) {
     return db.queryForObject(
             "select count(*) from bookings b where (room_id=? or exists(select 1 from booking_rooms"
                 + " br where br.booking_id=b.id and br.room_id=?)) and id<>? and status in"
-                + " ('PENDING','CONFIRMED') and check_in<? and check_out>?",
+                + " ('PENDING','CONFIRMED','CHECKED_IN') and check_in<? and check_out>?",
             Long.class,
             room,
             room,
@@ -68,7 +278,7 @@ public class BookingRepository {
     return db.queryForObject(
             "select count(*) from bookings b where (room_id=? or exists(select 1 from booking_rooms"
                 + " br where br.booking_id=b.id and br.room_id=?)) and status in"
-                + " ('PENDING','CONFIRMED') and check_out>?",
+                + " ('PENDING','CONFIRMED','CHECKED_IN') and check_out>?",
             Long.class,
             room,
             room,
@@ -79,83 +289,12 @@ public class BookingRepository {
   public boolean booked(long room, LocalDate today) {
     return db.queryForObject(
             "select count(*) from bookings b where (room_id=? or exists(select 1 from booking_rooms"
-                + " br where br.booking_id=b.id and br.room_id=?)) and status='CONFIRMED' and"
-                + " check_out>?",
+                + " br where br.booking_id=b.id and br.room_id=?)) and status in"
+                + " ('CONFIRMED','CHECKED_IN') and check_out>?",
             Long.class,
             room,
             room,
             today)
         > 0;
-  }
-
-  public PageResponse<Booking> list(PageQuery p, String status, Long owner, String bookingCode) {
-    String where = " where 1=1";
-    List<Object> args = new ArrayList<>();
-    if (status != null) {
-      where += " and status=?";
-      args.add(status);
-    }
-    if (bookingCode != null) {
-      where += " and booking_code=?";
-      args.add(bookingCode);
-    }
-    if (owner != null) {
-      where += " and customer_id=?";
-      args.add(owner);
-    }
-    long count =
-        db.queryForObject("select count(*) from bookings" + where, Long.class, args.toArray());
-    args.add(p.size());
-    args.add(p.offset());
-    return PageResponse.of(
-        db.query(
-            "select * from bookings" + where + " order by " + p.order() + " limit ? offset ?",
-            mapper,
-            args.toArray()),
-        p.page(),
-        p.size(),
-        count);
-  }
-
-  public long create(
-      BookingRequest r,
-      long user,
-      String name,
-      String email,
-      String room,
-      BigDecimal price,
-      BigDecimal total,
-      String key) {
-    return InsertSupport.insert(
-        db,
-        "insert into"
-            + " bookings(room_id,customer_id,customer_name,customer_email,room_name,check_in,check_out,guests,price_per_night,total_price,request_key,booking_code)"
-            + " values(?,?,?,?,?,?,?,?,?,?,?,?)",
-        r.selectedRooms().getFirst(),
-        user,
-        name,
-        email,
-        room,
-        r.checkIn(),
-        r.checkOut(),
-        r.guests(),
-        price,
-        total,
-        key,
-        "BK-" + java.util.UUID.randomUUID());
-  }
-
-  public void confirm(Booking b, long actor) {
-    if (db.update(
-            "update bookings set status='CONFIRMED',confirmed_by=?,confirmed_at=current_timestamp"
-                + " where id=? and status='PENDING'",
-            actor,
-            b.id())
-        != 1) throw BusinessException.conflict("Đơn đã được xử lý");
-    notifications.enqueue(
-        b.id(),
-        db.queryForObject("select booking_code from bookings where id=?", String.class, b.id()),
-        b.customerEmail(),
-        "BOOKING_CONFIRMED");
   }
 }
