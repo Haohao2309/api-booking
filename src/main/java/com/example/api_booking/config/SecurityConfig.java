@@ -93,6 +93,14 @@ public class SecurityConfig {
                     .hasRole("CUSTOMER")
                     .requestMatchers(HttpMethod.GET, "/api/v1/bookings/me")
                     .hasRole("CUSTOMER")
+                    .requestMatchers(HttpMethod.GET, "/api/v1/bookings")
+                    .hasAnyRole("ADMIN", "RECEPTIONIST")
+                    .requestMatchers(
+                        HttpMethod.POST,
+                        "/api/v1/bookings/*/confirm",
+                        "/api/v1/bookings/*/check-in",
+                        "/api/v1/bookings/*/check-out")
+                    .hasAnyRole("ADMIN", "RECEPTIONIST")
                     .anyRequest()
                     .authenticated())
         .exceptionHandling(

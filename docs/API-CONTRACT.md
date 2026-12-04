@@ -342,3 +342,21 @@ Chủ đơn hoặc nhân viên (ADMIN, RECEPTIONIST). Người khác nhận 404 
 ### POST /api/v1/bookings/{id}/cancel — chủ đơn
 
 Body tùy chọn `{ "reason": "…" }` (≤ 500). Cho phép khi đơn `PENDING`/`CONFIRMED` và chưa tới giờ nhận phòng. Trả đơn sau khi hủy; giải phóng phòng ngay. 409 `STATE_CONFLICT` nếu trạng thái không cho phép hoặc đã đổi. Hoàn tiền theo `freeCancelUntil` làm ở giai đoạn thanh toán.
+## 12. Vận hành đơn — lễ tân và quản trị (04/12/2026)
+
+Vai trò `ADMIN` và `RECEPTIONIST`. Hiện chưa có phân công nhân viên theo khách sạn: nhân viên thấy đơn của mọi khách sạn (lọc bằng `hotelId`).
+
+### GET /api/v1/bookings
+
+Query: `page` (0), `size` (20, tối đa 100), `sort` `checkIn|createdAt|id,asc|desc` (mặc định `checkIn,asc`), `status`, `hotelId`, `q` (mã đơn hoặc email khách, khớp đủ, không phân biệt hoa thường). Trả trang tóm tắt đơn như mục 11. 403 với CUSTOMER.
+
+### Thao tác trạng thái (không có body, cần CSRF)
+
+| Endpoint | Từ → sang | Điều kiện | Phòng |
+| --- | --- | --- | --- |
+| `POST /api/v1/bookings/{id}/confirm` | `PENDING` → `CONFIRMED` | — | `HELD` → `BOOKED` |
+| `POST /api/v1/bookings/{id}/check-in` | `CONFIRMED` → `CHECKED_IN` | Ngày theo múi giờ khách sạn trong `[checkIn, checkOut)` | Giữ nguyên |
+| `POST /api/v1/bookings/{id}/check-out` | `CHECKED_IN` → `COMPLETED` | — | Giải phóng các đêm từ hôm nay (trả phòng sớm) |
+| `POST /api/v1/bookings/{id}/cancel` | `PENDING`/`CONFIRMED` → `CANCELLED` | Nhân viên bắt buộc `reason`; không giới hạn giờ | Giải phóng toàn bộ |
+
+Mỗi thao tác trả đơn sau khi đổi (như mục 11, `actions` của nhân viên gồm `CONFIRM`, `CHECK_IN`, `CHECK_OUT`, `CANCEL`). 409 `STATE_CONFLICT` khi trạng thái không cho phép hoặc người khác vừa đổi (đơn bị khóa `FOR UPDATE` và cập nhật có điều kiện trạng thái). Ghi `audit_events`: `BOOKING_CONFIRMED`, `BOOKING_CHECKED_IN`, `BOOKING_CHECKED_OUT`, `BOOKING_CANCELLED_BY_STAFF`.
