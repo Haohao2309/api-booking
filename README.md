@@ -40,29 +40,35 @@ Nếu dùng database riêng: tạo database/user trước, sửa DB_URL/DB_USERN
 
 Trên Linux/macOS: export các biến DB_URL, DB_USERNAME, DB_PASSWORD (và các tùy chọn cần thiết), chạy `docker compose up -d --wait postgres` nếu dùng Compose, rồi `bash ./mvnw spring-boot:run`. Các lệnh Maven bên dưới dùng `bash ./mvnw` thay `./mvnw.cmd`.
 
-## Endpoint nền tảng
+## Endpoint
 
-| Endpoint | Kết quả |
-| --- | --- |
-| GET /api/health | 200 với status UP nếu PostgreSQL sẵn sàng; không lộ chi tiết database |
-| GET /api/auth/csrf | 200 với headerName X-CSRF-TOKEN và token; tạo session khi cần |
-| GET /api/auth/me | 401 khi chưa xác thực; controller tài khoản chưa được triển khai |
-| POST /api/auth/login hoặc register | 403 nếu thiếu/sai CSRF; controller nghiệp vụ chưa triển khai |
-| POST /api/auth/forgot-password, verify-reset-code, reset-password (có cả dưới /api/v1/auth) | Quên mật khẩu bằng mã 6 số qua email; cần CSRF; chỉ gửi mail khi MAIL_ENABLED=true. Xem [contract mục 7](docs/API-CONTRACT.md) và [bản ghi](docs/changes/2026-11-21-quen-mat-khau.md) |
+Chi tiết request/response ở [docs/API-CONTRACT.md](docs/API-CONTRACT.md). Mọi response dùng envelope `{ success, message, data, status }`; danh sách phân trang server.
+
+| Nhóm | Endpoint | Vai trò |
+| --- | --- | --- |
+| Nền tảng | GET /api/health, GET /api/auth/csrf (/api/v1/auth/csrf) | Công khai |
+| Tài khoản | POST /api/v1/auth/register, login, logout; GET /api/v1/auth/me; POST forgot-password, verify-reset-code, reset-password (cả dưới /api/auth) | Công khai / đã đăng nhập (mục 7) |
+| Hồ sơ | GET, PATCH /api/v1/users/me; PUT /api/v1/users/me/password | Đã đăng nhập (mục 8) |
+| Catalog | GET /api/v1/hotels, /hotels/{id}, /hotels/{id}/room-types, /room-types/{id}, /destinations, /services, /suggestions, /rooms, /rooms/{id} | Công khai (mục 9–10) |
+| Đặt phòng | POST /api/v1/bookings; GET /bookings/me, /bookings/{id}; POST /bookings/{id}/cancel | CUSTOMER, chủ đơn (mục 11) |
+| Quầy lễ tân | GET /api/v1/bookings; POST /bookings/{id}/confirm, check-in, check-out | ADMIN, RECEPTIONIST (mục 12) |
+| Thanh toán | POST /api/v1/bookings/{id}/payments; GET /api/v1/payments/{id}; POST /api/v1/payments/bank-transfers/webhook | CUSTOMER / webhook có khóa (mục 13) |
+| Đối soát | GET /api/v1/payments, /api/v1/refunds; POST /payments/{id}/confirm, /payments/{id}/refund, /refunds/{id}/complete | Xem: ADMIN, RECEPTIONIST; ghi: ADMIN (mục 14) |
+| Quản trị | /api/v1/admin/hotels, room-types, rooms, users, partners | ADMIN (mục 15) |
 
 Frontend gọi GET /api/auth/csrf với credentials trước mỗi mutation, giữ cookie phiên và gửi token JSON trong X-CSRF-TOKEN. Token gắn với session, không dùng được với session khác. Giữ Spring Security XOR/BREACH handling mặc định; không dùng XSRF-TOKEN cookie đọc bằng JavaScript. CSRF token không phải access token.
 
 CORS chỉ cho các origin trong FRONTEND_ORIGINS, phân cách dấu phẩy. Mặc định http://localhost:5173. Vite frontend proxy /api tới http://localhost:8080. Production nên reverse proxy cùng origin, đặt SESSION_COOKIE_SECURE=true qua HTTPS; xác định lại SameSite nếu triển khai khác site. Không tắt CSRF để xử lý lỗi CORS.
 
-## Phân quyền nền tảng
+## Phân quyền
 
-- Công khai: health, CSRF, GET rooms; auth login/register cho phép qua authorization nhưng vẫn yêu cầu CSRF.
-- ADMIN: tạo/sửa/xóa phòng và /api/admin/**.
-- ADMIN/RECEPTIONIST: danh sách toàn bộ booking, confirm/check-in/check-out.
-- CUSTOMER: tạo booking.
-- Các request còn lại yêu cầu xác thực.
+- Công khai: health, CSRF, catalog (GET), đăng ký/đăng nhập/quên mật khẩu (vẫn cần CSRF), webhook ngân hàng (khóa riêng, không CSRF).
+- CUSTOMER: đặt phòng, đơn của tôi, tạo yêu cầu thanh toán.
+- ADMIN/RECEPTIONIST: danh sách mọi đơn, xác nhận/nhận/trả phòng, hủy có lý do, xem đối soát.
+- ADMIN: ghi nhận tiền, hoàn tiền và toàn bộ /api/v1/admin/**.
+- Các request còn lại yêu cầu đăng nhập.
 
-Các rule trên là hàng rào HTTP, chưa phải nghiệp vụ hoàn chỉnh. Khi bổ sung service phải kiểm tra chủ đơn cho GET booking theo ID/hủy đơn, kiểm soát includeInactive cho phòng và giới hạn dữ liệu trả về. Tạo user CUSTOMER ở đăng ký công khai; không nhận role từ client. Xác thực phải đổi session ID khi login, lưu SecurityContext và vô hiệu session khi logout. Chưa có endpoint logout ở bước setup.
+Các rule trên là hàng rào HTTP; service kiểm tra lại vai trò và chủ sở hữu bản ghi (người khác xem đơn nhận 404). Đăng ký công khai luôn tạo CUSTOMER; không nhận role từ client. Đăng nhập đổi session ID; đăng xuất, khóa tài khoản hoặc đổi vai trò làm phiên cũ hết hiệu lực.
 
 ## Database và cấu hình
 

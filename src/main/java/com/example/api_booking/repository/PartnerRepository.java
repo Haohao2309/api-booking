@@ -28,7 +28,7 @@ public class PartnerRepository {
   public Partner find(long id) {
     return db.query("select * from partners where id=?", mapper, id).stream()
         .findFirst()
-        .orElseThrow(BusinessException::missing);
+        .orElseThrow(() -> new BusinessException(404, "PARTNER_NOT_FOUND", "Không tìm thấy đối tác"));
   }
 
   public PageResponse<Partner> list(PageQuery p, String search) {
@@ -67,7 +67,7 @@ public class PartnerRepository {
             r.address().trim(),
             id,
             version)
-        != 1) throw BusinessException.conflict("Đối tác đã thay đổi, tải lại dữ liệu");
+        != 1) throw new BusinessException(409, "VERSION_CONFLICT", "Đối tác đã được người khác sửa, vui lòng tải lại");
   }
 
   public void link(long partner, long room) {
@@ -76,18 +76,45 @@ public class PartnerRepository {
 
   public void unlink(long partner, long room) {
     if (db.update("delete from partner_room where partner_id=? and room_id=?", partner, room) == 0)
-      throw BusinessException.missing();
+      throw new BusinessException(404, "PARTNER_ROOM_NOT_LINKED", "Phòng chưa liên kết với đối tác");
   }
 
-  public PageResponse<Partner> byRoom(long room, PageQuery p) {
+  public boolean linked(long partner, long room) {
+    return db.queryForObject(
+            "select count(*) from partner_room where partner_id=? and room_id=?", Long.class, partner, room)
+        > 0;
+  }
+
+  /** Rooms linked to a partner, with the same columns as the admin room list. */
+  public PageResponse<CatalogAdminRepository.AdminRoom> rooms(
+      long partner, PageQuery p, java.time.LocalDate today) {
     long total =
-        db.queryForObject("select count(*) from partner_room where room_id=?", Long.class, room);
+        db.queryForObject("select count(*) from partner_room where partner_id=?", Long.class, partner);
     return PageResponse.of(
         db.query(
-            "select p.* from partners p join partner_room pr on p.id=pr.partner_id where"
-                + " pr.room_id=? order by p.id limit ? offset ?",
-            mapper,
-            room,
+            "select r.id, r.code, r.name, r.room_type_id, r.floor_number, r.locked, r.version,"
+                + " t.name room_type_name, h.id hotel_id, h.name hotel_name, (select count(distinct"
+                + " b.id) from bookings b left join booking_rooms br on br.booking_id=b.id where"
+                + " (b.room_id=r.id or br.room_id=r.id) and b.status in"
+                + " ('PENDING','CONFIRMED','CHECKED_IN') and b.check_out>?) upcoming from"
+                + " partner_room pr join rooms r on r.id=pr.room_id left join room_types t on"
+                + " t.id=r.room_type_id left join hotels h on h.id=t.hotel_id where pr.partner_id=?"
+                + " order by r.id limit ? offset ?",
+            (rs, n) ->
+                new CatalogAdminRepository.AdminRoom(
+                    rs.getLong("id"),
+                    rs.getString("code"),
+                    rs.getString("name"),
+                    rs.getObject("room_type_id", Long.class),
+                    rs.getString("room_type_name"),
+                    rs.getObject("hotel_id", Long.class),
+                    rs.getString("hotel_name"),
+                    rs.getObject("floor_number", Integer.class),
+                    rs.getBoolean("locked"),
+                    rs.getLong("upcoming"),
+                    rs.getLong("version")),
+            today,
+            partner,
             p.size(),
             p.offset()),
         p.page(),

@@ -2,7 +2,6 @@ package com.example.api_booking.repository;
 
 import com.example.api_booking.common.api.*;
 import com.example.api_booking.common.exception.BusinessException;
-import com.example.api_booking.dto.RoomRequest;
 import com.example.api_booking.entity.Room;
 import java.util.*;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -103,23 +102,6 @@ public class RoomRepository {
         count);
   }
 
-  public long create(RoomRequest r) {
-    validateRoomType(r.roomTypeId());
-    Long id =
-        InsertSupport.insert(
-            db,
-            "insert into rooms(code,name,type,price,capacity) values(?,?,?,?,?)",
-            r.code().trim(),
-            r.name().trim(),
-            r.type().trim(),
-            r.price(),
-            r.capacity());
-    images(id, r.images());
-    if (r.roomTypeId() != null)
-      db.update("update rooms set room_type_id=? where id=?", r.roomTypeId(), id);
-    return id;
-  }
-
   public PageResponse<Room> search(
       PageQuery p,
       java.time.LocalDate start,
@@ -186,36 +168,4 @@ public class RoomRepository {
         count);
   }
 
-  public void update(long id, RoomRequest r) {
-    validateRoomType(r.roomTypeId());
-    db.update(
-        "update rooms set code=?,name=?,type=?,price=?,capacity=?,version=version+1 where id=?",
-        r.code().trim(),
-        r.name().trim(),
-        r.type().trim(),
-        r.price(),
-        r.capacity(),
-        id);
-    images(id, r.images());
-    if (r.roomTypeId() != null)
-      db.update("update rooms set room_type_id=? where id=?", r.roomTypeId(), id);
-  }
-
-  private void validateRoomType(Long id) {
-    if (id != null
-        && db.queryForObject(
-                "select count(*) from room_types where id=? and active=true", Long.class, id)
-            != 1)
-      throw BusinessException.invalid("Loại phòng không tồn tại hoặc đã ngừng hoạt động");
-  }
-
-  private void images(long id, List<String> urls) {
-    db.update("delete from room_images where room_id=?", id);
-    for (int i = 0; i < urls.size(); i++)
-      db.update("insert into room_images(room_id,position,url) values(?,?,?)", id, i, urls.get(i));
-  }
-
-  public void locked(long id, boolean value) {
-    db.update("update rooms set locked=?,version=version+1 where id=?", value, id);
-  }
 }

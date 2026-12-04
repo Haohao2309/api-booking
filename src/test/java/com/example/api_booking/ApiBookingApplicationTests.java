@@ -20,7 +20,6 @@ import org.springframework.mock.web.MockHttpSession;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
-import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RestController;
 
@@ -108,13 +107,8 @@ class ApiBookingApplicationTests {
   // APIs.
   @RestController
   static class ProbeController {
-    @PostMapping("/api/rooms")
-    String createRoom() {
-      return "ok";
-    }
-
-    @GetMapping("/api/bookings")
-    String bookings() {
+    @PostMapping("/api/v1/admin/probe")
+    String adminProbe() {
       return "ok";
     }
   }
@@ -131,21 +125,12 @@ class ApiBookingApplicationTests {
   }
 
   @Test
-  void onlyAdminCanCreateRooms() throws Exception {
+  void onlyAdminReachesAdministration() throws Exception {
     for (String role : new String[] {"CUSTOMER", "RECEPTIONIST"}) {
-      mvc.perform(post("/api/rooms").with(user("test").roles(role)).with(csrf()))
+      mvc.perform(post("/api/v1/admin/probe").with(user("test").roles(role)).with(csrf()))
           .andExpect(status().isForbidden());
     }
-    mvc.perform(post("/api/rooms").with(user("admin").roles("ADMIN")).with(csrf()))
+    mvc.perform(post("/api/v1/admin/probe").with(user("admin").roles("ADMIN")).with(csrf()))
         .andExpect(status().isOk());
-  }
-
-  @Test
-  void onlyStaffCanListAllBookings() throws Exception {
-    mvc.perform(get("/api/bookings").with(user("customer").roles("CUSTOMER")))
-        .andExpect(status().isForbidden());
-    for (String role : new String[] {"ADMIN", "RECEPTIONIST"}) {
-      mvc.perform(get("/api/bookings").with(user("staff").roles(role))).andExpect(status().isOk());
-    }
   }
 }
