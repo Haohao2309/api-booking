@@ -9,6 +9,7 @@ import com.example.api_booking.repository.BookingRepository;
 import com.example.api_booking.repository.BookingRepository.BookingRow;
 import com.example.api_booking.repository.BookingServiceRepository;
 import com.example.api_booking.repository.InventoryRepository;
+import com.example.api_booking.repository.PaymentRepository;
 import com.example.api_booking.repository.UserRepository;
 import java.math.BigDecimal;
 import java.security.SecureRandom;
@@ -22,8 +23,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * Booking use cases. A new booking is PENDING and holds its rooms (inventory HELD, no expiry)
- * until staff confirm it or someone cancels it. Payment and refunds come in a later phase.
+ * Booking use cases. A new booking is PENDING and holds its rooms for the payment window
+ * (app.booking.hold-minutes). A verified payment or staff confirm it; an unpaid hold expires.
+ * Cancelling a paid booking opens a refund for every payment applied to it.
  */
 @Service
 public class BookingService {
@@ -41,6 +43,9 @@ public class BookingService {
   private final UserService users;
   private final UserRepository userRows;
   private final BookingLifecycleRepository lifecycle;
+  private final PaymentRepository payments;
+  private final BankTransferSettings bank;
+  private final Notifier notifier;
 
   public BookingService(
       BookingRepository bookings,
@@ -48,13 +53,19 @@ public class BookingService {
       BookingServiceRepository services,
       UserService users,
       UserRepository userRows,
-      BookingLifecycleRepository lifecycle) {
+      BookingLifecycleRepository lifecycle,
+      PaymentRepository payments,
+      BankTransferSettings bank,
+      Notifier notifier) {
     this.bookings = bookings;
     this.inventory = inventory;
     this.services = services;
     this.users = users;
     this.userRows = userRows;
     this.lifecycle = lifecycle;
+    this.payments = payments;
+    this.bank = bank;
+    this.notifier = notifier;
   }
 
   public record BookingSummary(
@@ -98,7 +109,43 @@ public class BookingService {
       List<ServiceLine> services,
       BigDecimal roomsTotal,
       BigDecimal servicesTotal,
-      List<String> actions) {}
+      List<String> actions,
+      PaymentSummary payment) {}
+
+  public record PaymentLine(
+      long id,
+      String reference,
+      String option,
+      BigDecimal amount,
+      String status,
+      String reviewReason,
+      Instant expiresAt,
+      Instant paidAt,
+      Instant createdAt) {}
+
+  public record RefundLine(
+      long id,
+      long paymentId,
+      BigDecimal amount,
+      String status,
+      String reason,
+      String reference,
+      Instant createdAt,
+      Instant refundedAt) {}
+
+  /**
+   * Money for one booking. {@code paidAmount} counts only payments applied to the booking;
+   * {@code dueAmount} is what is left to pay (0 once cancelled or expired).
+   */
+  public record PaymentSummary(
+      Instant holdExpiresAt,
+      boolean onlinePaymentAvailable,
+      BigDecimal depositAmount,
+      BigDecimal paidAmount,
+      BigDecimal dueAmount,
+      BigDecimal refundAmount,
+      List<PaymentLine> payments,
+      List<RefundLine> refunds) {}
 
   @Transactional
   public Created create(BookingRequest r, String key) {
@@ -129,6 +176,7 @@ public class BookingService {
     Instant arrival = r.checkIn().atTime(type.checkInTime()).atZone(zone).toInstant();
     // Policy FULL_REFUND_24H_V1: free cancellation until 24 hours before check-in time.
     Instant freeUntil = arrival.minus(24, ChronoUnit.HOURS);
+    Instant holdUntil = Instant.now().plus(bank.holdMinutes(), ChronoUnit.MINUTES);
 
     List<Long> free = bookings.lockFreeRooms(type.id(), r.checkIn(), r.checkOut());
     if (free.size() < r.rooms())
@@ -154,13 +202,14 @@ public class BookingService {
       id =
           bookings.create(
               customer.id(), name, customer.email(), type, chosen.getFirst(), r.rooms(),
-              r.checkIn(), r.checkOut(), r.guests(), total, key, code(today), note, arrival, freeUntil);
+              r.checkIn(), r.checkOut(), r.guests(), total, key, code(today), note, arrival, freeUntil,
+              holdUntil);
     } catch (DuplicateKeyException e) {
       // Same key sent twice at once: the other request created it.
       throw BusinessException.conflict("Yêu cầu đặt phòng đang được xử lý, vui lòng tải lại");
     }
     for (long room : chosen)
-      inventory.reserve(id, room, bookings.roomLabel(room), type.basePrice(), r.checkIn(), r.checkOut(), null);
+      inventory.reserve(id, room, bookings.roomLabel(room), type.basePrice(), r.checkIn(), r.checkOut(), holdUntil);
     for (var line : lines) services.insert(id, line);
     userRows.audit(customer.id(), "BOOKING_CREATED", id);
     return new Created(detail(bookings.find(id, false).orElseThrow(), customer.id(), false), true);
@@ -181,10 +230,10 @@ public class BookingService {
     return detail(b, actor.id(), staff);
   }
 
-  /** Customer cancels their own PENDING/CONFIRMED booking before the check-in time. */
   /**
-   * Owner: PENDING/CONFIRMED before the check-in time. Staff: PENDING/CONFIRMED at any time (for
-   * example a guest who calls the hotel or never arrives), with a reason.
+   * Owner: PENDING/CONFIRMED before the check-in time; once paid, only until the free-cancellation
+   * deadline. Staff: PENDING/CONFIRMED at any time (for example a guest who calls the hotel or
+   * never arrives), with a reason. Every payment applied to the booking gets a full refund.
    */
   @Transactional
   public BookingDetail cancel(long id, String reason) {
@@ -199,13 +248,53 @@ public class BookingService {
       if (why == null) throw BusinessException.invalid("Nhân viên hủy đơn phải ghi lý do");
     } else if (b.arrivalAt() != null && !Instant.now().isBefore(b.arrivalAt())) {
       throw BusinessException.conflict("Đã quá giờ nhận phòng, vui lòng liên hệ khách sạn");
+    } else if (payments.appliedTotal(id).signum() > 0
+        && b.freeCancelUntil() != null
+        && !Instant.now().isBefore(b.freeCancelUntil())) {
+      throw BusinessException.conflict(
+          "Đơn đã thanh toán và đã quá hạn hủy miễn phí, vui lòng liên hệ khách sạn");
     }
     if (why == null) why = "Khách hàng hủy";
     if (!bookings.cancel(id, actor.id(), why, CUSTOMER_CANCELLABLE))
       throw BusinessException.conflict("Đơn đã đổi trạng thái, vui lòng tải lại");
     inventory.release(id);
+    payments.expireOpen(id);
+    refundApplied(b, why, actor.id());
+    notifier.booking(id, b.code(), b.customerEmail(), "BOOKING_CANCELLED");
     userRows.audit(actor.id(), owner && !staff ? "BOOKING_CANCELLED" : "BOOKING_CANCELLED_BY_STAFF", id);
     return detail(bookings.find(id, false).orElseThrow(), actor.id(), staff);
+  }
+
+  /** Full refund of each payment applied to the booking (bank transfers are paid back by hand). */
+  private void refundApplied(BookingRow b, String reason, long actor) {
+    for (var p : payments.forBooking(b.id())) {
+      if (!"PAID".equals(p.status()) || !p.applied()) continue;
+      payments
+          .requestRefund(p, "Hủy đơn: " + reason, actor)
+          .ifPresent(
+              refund ->
+                  notifier.money(
+                      b.id(), b.code(), b.customerEmail(), "REFUND_REQUESTED", "refund:" + refund, p.amount()));
+    }
+  }
+
+  /**
+   * Ends an unpaid hold: PENDING → EXPIRED, frees the nights it still holds and closes open
+   * payment requests. A transfer that arrives later is kept for staff to refund.
+   */
+  @Transactional
+  public boolean expire(long id) {
+    var b = bookings.find(id, true).orElse(null);
+    if (b == null || !"PENDING".equals(b.status()) || payments.appliedTotal(id).signum() > 0) return false;
+    if (!bookings.expire(id)) return false;
+    inventory.release(id);
+    payments.expireOpen(id);
+    notifier.booking(id, b.code(), b.customerEmail(), "BOOKING_EXPIRED");
+    return true;
+  }
+
+  public List<Long> overdue(int limit) {
+    return bookings.overdue(limit);
   }
 
   /** All bookings for ADMIN and RECEPTIONIST; filters by status, hotel, code or guest email. */
@@ -223,6 +312,7 @@ public class BookingService {
     if (!"PENDING".equals(b.status()) || !bookings.confirm(id, actor.id()))
       throw BusinessException.conflict("Chỉ xác nhận được đơn đang chờ xác nhận");
     inventory.confirm(id);
+    notifier.booking(id, b.code(), b.customerEmail(), "BOOKING_CONFIRMED");
     userRows.audit(actor.id(), "BOOKING_CONFIRMED", id);
     return detail(bookings.find(id, false).orElseThrow(), actor.id(), true);
   }
@@ -305,8 +395,14 @@ public class BookingService {
         out.add("CHECK_IN");
       if ("CHECKED_IN".equals(b.status())) out.add("CHECK_OUT");
       if (CUSTOMER_CANCELLABLE.contains(b.status())) out.add("CANCEL");
-    } else if (b.customerId() == viewer && CUSTOMER_CANCELLABLE.contains(b.status()) && beforeArrival) {
-      out.add("CANCEL");
+    } else if (b.customerId() == viewer) {
+      if (PaymentService.payable(b, Instant.now()) && payments.appliedTotal(b.id()).signum() == 0)
+        out.add("PAY");
+      boolean paidLate =
+          payments.appliedTotal(b.id()).signum() > 0
+              && b.freeCancelUntil() != null
+              && !Instant.now().isBefore(b.freeCancelUntil());
+      if (CUSTOMER_CANCELLABLE.contains(b.status()) && beforeArrival && !paidLate) out.add("CANCEL");
     }
     return out;
   }
@@ -323,7 +419,35 @@ public class BookingService {
         summary(b), b.pricePerNight(), b.note(), b.cancellationPolicy(), b.arrivalAt(),
         b.freeCancelUntil(), b.timezone(), b.confirmedAt(), b.checkedInAt(), b.checkedOutAt(),
         b.cancelledAt(), b.cancellationReason(), rooms, svc, b.totalPrice().subtract(servicesTotal),
-        servicesTotal, actions(b, viewer, staff));
+        servicesTotal, actions(b, viewer, staff), payment(b));
+  }
+
+  PaymentSummary payment(BookingRow b) {
+    var list = payments.forBooking(b.id());
+    var refunds = payments.refundsForBooking(b.id());
+    BigDecimal paid =
+        list.stream()
+            .filter(p -> "PAID".equals(p.status()) && p.applied())
+            .map(PaymentRepository.Payment::amount)
+            .reduce(BigDecimal.ZERO, BigDecimal::add);
+    BigDecimal refund =
+        refunds.stream().map(PaymentRepository.Refund::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+    boolean open = Set.of("PENDING", "CONFIRMED", "CHECKED_IN").contains(b.status());
+    return new PaymentSummary(
+        "PENDING".equals(b.status()) ? b.holdExpiresAt() : null,
+        bank.ready(),
+        PaymentService.deposit(b.totalPrice()),
+        paid,
+        open ? b.totalPrice().subtract(paid).max(BigDecimal.ZERO) : BigDecimal.ZERO,
+        refund,
+        list.stream()
+            .map(p -> new PaymentLine(p.id(), p.reference(), p.option(), p.amount(), p.status(),
+                p.reviewReason(), p.expiresAt(), p.paidAt(), p.createdAt()))
+            .toList(),
+        refunds.stream()
+            .map(r -> new RefundLine(r.id(), r.paymentId(), r.amount(), r.status(), r.reason(),
+                r.reference(), r.createdAt(), r.refundedAt()))
+            .toList());
   }
 
   private List<RoomLine> inventoryLines(long booking) {

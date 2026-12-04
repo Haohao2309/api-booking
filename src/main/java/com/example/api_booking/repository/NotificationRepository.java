@@ -9,42 +9,38 @@ import org.springframework.transaction.annotation.Transactional;
 @Repository
 public class NotificationRepository {
   private final JdbcTemplate db;
-  private final String publicBaseUrl;
 
-  public NotificationRepository(
-      JdbcTemplate db,
-      @org.springframework.beans.factory.annotation.Value("${app.public-base-url:}")
-          String publicBaseUrl) {
-    this.publicBaseUrl = publicBaseUrl.replaceAll("/+$", "");
+  public NotificationRepository(JdbcTemplate db) {
     this.db = db;
   }
 
   public record Delivery(
       long id, String recipient, String subject, String body, int attempts, String token) {}
 
-  public void enqueue(long booking, String code, String recipient, String templateCode) {
+  /** Queues one email; the same event key is queued only once. */
+  public void enqueue(
+      long booking, String code, String recipient, String templateCode, String eventKey, String amount) {
     var templates =
         db.queryForList(
             "select * from email_templates where template_code=? and active=true", templateCode);
-    if (templates.isEmpty()) return;
+    if (templates.isEmpty() || recipient == null || recipient.isBlank()) return;
     var template = templates.getFirst();
+    if (!db.queryForList("select id from notifications where event_key=?", Long.class, eventKey)
+        .isEmpty()) return;
     // Named replacements only: templates are plain text, never executable expressions.
     db.update(
         "insert into notifications(booking_id,event_key,recipient,subject,body,template_id)"
             + " values(?,?,?,?,?,?)",
         booking,
-        templateCode + ":" + booking,
+        eventKey,
         recipient,
-        template.get("subject_template").toString().replace("{bookingCode}", code),
-        template.get("body_template").toString().replace("{bookingCode}", code)
-            + (publicBaseUrl.isBlank()
-                ? ""
-                : "\nTải chứng từ sau khi đăng nhập: "
-                    + publicBaseUrl
-                    + "/api/v1/bookings/"
-                    + booking
-                    + "/document"),
+        fill(template.get("subject_template").toString(), code, amount),
+        fill(template.get("body_template").toString(), code, amount),
         template.get("id"));
+  }
+
+  private static String fill(String text, String code, String amount) {
+    return text.replace("{bookingCode}", code).replace("{amount}", amount == null ? "" : amount);
   }
 
   @Transactional
