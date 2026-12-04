@@ -88,6 +88,11 @@ public class SecurityConfig {
                         "/api/bookings/*/check-in",
                         "/api/bookings/*/check-out")
                     .hasAnyRole("ADMIN", "RECEPTIONIST")
+                    // Booking v1: services check ownership; GET /{id} and cancel need a login.
+                    .requestMatchers(HttpMethod.POST, "/api/v1/bookings")
+                    .hasRole("CUSTOMER")
+                    .requestMatchers(HttpMethod.GET, "/api/v1/bookings/me")
+                    .hasRole("CUSTOMER")
                     .anyRequest()
                     .authenticated())
         .exceptionHandling(
