@@ -98,6 +98,15 @@ public class SecurityConfig {
                     .hasRole("CUSTOMER")
                     .requestMatchers(HttpMethod.POST, "/api/v1/bookings/*/payments")
                     .hasRole("CUSTOMER")
+                    // Reconciliation desk: staff read; the service lets only ADMIN record money.
+                    .requestMatchers(HttpMethod.GET, "/api/v1/payments", "/api/v1/refunds")
+                    .hasAnyRole("ADMIN", "RECEPTIONIST")
+                    .requestMatchers(
+                        HttpMethod.POST,
+                        "/api/v1/payments/*/confirm",
+                        "/api/v1/payments/*/refund",
+                        "/api/v1/refunds/*/complete")
+                    .hasRole("ADMIN")
                     .requestMatchers(HttpMethod.GET, "/api/v1/bookings")
                     .hasAnyRole("ADMIN", "RECEPTIONIST")
                     .requestMatchers(

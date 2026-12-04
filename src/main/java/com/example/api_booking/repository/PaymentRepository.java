@@ -212,6 +212,161 @@ public class PaymentRepository {
             by));
   }
 
+  // ---- Staff desk ----
+
+  public record DeskPayment(
+      long id,
+      long bookingId,
+      String bookingCode,
+      String bookingStatus,
+      String customerEmail,
+      String hotelName,
+      String reference,
+      String option,
+      BigDecimal amount,
+      BigDecimal receivedAmount,
+      String status,
+      String reviewReason,
+      boolean applied,
+      String transactionId,
+      String refundStatus,
+      Instant createdAt,
+      Instant paidAt) {}
+
+  private static final RowMapper<DeskPayment> DESK =
+      (r, n) ->
+          new DeskPayment(
+              r.getLong("id"),
+              r.getLong("booking_id"),
+              r.getString("booking_code"),
+              r.getString("booking_status"),
+              r.getString("customer_email"),
+              r.getString("hotel_name"),
+              r.getString("merchant_reference"),
+              r.getString("payment_option"),
+              r.getBigDecimal("amount"),
+              r.getBigDecimal("received_amount"),
+              r.getString("status"),
+              r.getString("review_reason"),
+              r.getBoolean("applied_to_booking"),
+              r.getString("provider_transaction_id"),
+              r.getString("refund_status"),
+              instant(r.getTimestamp("created_at")),
+              instant(r.getTimestamp("paid_at")));
+
+  /**
+   * Payments for the desk. {@code review} true: flagged ones that still need a person (no refund
+   * opened yet). {@code q} matches the payment reference, booking code or guest email exactly.
+   */
+  public com.example.api_booking.common.api.PageResponse<DeskPayment> desk(
+      com.example.api_booking.common.api.PageQuery p, String status, boolean review, String q) {
+    StringBuilder where = new StringBuilder(" where 1=1");
+    List<Object> args = new ArrayList<>();
+    if (status != null) {
+      where.append(" and p.status=?");
+      args.add(status);
+    }
+    if (review) where.append(" and p.review_reason is not null and r.id is null");
+    if (q != null) {
+      where.append(
+          " and (upper(p.merchant_reference)=upper(?) or upper(b.booking_code)=upper(?) or"
+              + " lower(b.customer_email)=lower(?))");
+      args.add(q);
+      args.add(q);
+      args.add(q);
+    }
+    String from =
+        " from payments p join bookings b on b.id=p.booking_id left join hotels h on"
+            + " h.id=b.hotel_id left join refunds r on r.payment_id=p.id";
+    long count = db.queryForObject("select count(*)" + from + where, Long.class, args.toArray());
+    args.add(p.size());
+    args.add(p.offset());
+    return com.example.api_booking.common.api.PageResponse.of(
+        db.query(
+            "select p.*, b.booking_code, b.status booking_status, b.customer_email, h.name"
+                + " hotel_name, r.status refund_status"
+                + from
+                + where
+                + " order by p."
+                + p.order().replace(", id", ", p.id")
+                + " limit ? offset ?",
+            DESK,
+            args.toArray()),
+        p.page(),
+        p.size(),
+        count);
+  }
+
+  public record DeskRefund(
+      long id,
+      long paymentId,
+      long bookingId,
+      String bookingCode,
+      String customerEmail,
+      String hotelName,
+      String paymentReference,
+      String transactionId,
+      BigDecimal amount,
+      String reason,
+      String status,
+      String reference,
+      Instant createdAt,
+      Instant refundedAt) {}
+
+  public com.example.api_booking.common.api.PageResponse<DeskRefund> refundDesk(
+      com.example.api_booking.common.api.PageQuery p, String status) {
+    String where = status == null ? "" : " where r.status=?";
+    Object[] filter = status == null ? new Object[0] : new Object[] {status};
+    String from =
+        " from refunds r join payments p on p.id=r.payment_id join bookings b on b.id=p.booking_id"
+            + " left join hotels h on h.id=b.hotel_id";
+    long count = db.queryForObject("select count(*)" + from + where, Long.class, filter);
+    List<Object> args = new ArrayList<>(List.of(filter));
+    args.add(p.size());
+    args.add(p.offset());
+    return com.example.api_booking.common.api.PageResponse.of(
+        db.query(
+            "select r.*, p.booking_id, b.booking_code, b.customer_email, h.name hotel_name,"
+                + " p.merchant_reference, p.provider_transaction_id"
+                + from
+                + where
+                + " order by r."
+                + p.order().replace(", id", ", r.id")
+                + " limit ? offset ?",
+            (r, n) ->
+                new DeskRefund(
+                    r.getLong("id"),
+                    r.getLong("payment_id"),
+                    r.getLong("booking_id"),
+                    r.getString("booking_code"),
+                    r.getString("customer_email"),
+                    r.getString("hotel_name"),
+                    r.getString("merchant_reference"),
+                    r.getString("provider_transaction_id"),
+                    r.getBigDecimal("amount"),
+                    r.getString("reason"),
+                    r.getString("status"),
+                    r.getString("provider_refund_id"),
+                    instant(r.getTimestamp("created_at")),
+                    instant(r.getTimestamp("refunded_at"))),
+            args.toArray()),
+        p.page(),
+        p.size(),
+        count);
+  }
+
+  /** PENDING → REFUNDED with the bank reference of the transfer back; false if already done. */
+  public boolean completeRefund(long id, String reference, long by) {
+    return db.update(
+            "update refunds set status='REFUNDED',provider_refund_id=?,completed_by=?,"
+                + "refunded_at=current_timestamp,updated_at=current_timestamp where id=? and"
+                + " status='PENDING'",
+            reference,
+            by,
+            id)
+        == 1;
+  }
+
   public static BusinessException missing() {
     return new BusinessException(404, "PAYMENT_NOT_FOUND", "Không tìm thấy giao dịch thanh toán");
   }

@@ -421,3 +421,35 @@ Luôn trả 200 với `data.result`: `APPLIED`, `AMOUNT_MISMATCH`, `LATE_PAYMENT
 ### Email
 
 Ghi vào hàng đợi `notifications` trong cùng giao dịch, gửi bằng job mỗi 30 giây khi `MAIL_ENABLED=true`: `PAYMENT_RECEIVED`, `BOOKING_CONFIRMED` (nhân viên xác nhận), `BOOKING_CANCELLED`, `BOOKING_EXPIRED`, `REFUND_REQUESTED`, `REFUND_COMPLETED`. Lỗi gửi thử lại tối đa 5 lần và không ảnh hưởng đơn.
+
+## 14. Đối soát thanh toán và hoàn tiền — lễ tân và quản trị (05/12/2026)
+
+`ADMIN` và `RECEPTIONIST` xem; chỉ `ADMIN` ghi nhận tiền (403 `ACCESS_DENIED` với lễ tân). Tất cả POST cần CSRF.
+
+### GET /api/v1/payments
+
+Query: `page` (0), `size` (20, tối đa 100), `sort` `createdAt|id,asc|desc` (mặc định `createdAt,desc`), `status` (`PENDING|PAID|FAILED|EXPIRED`), `review` (`true`: khoản bị gắn cờ mà chưa có yêu cầu hoàn), `q` (mã thanh toán, mã đơn hoặc email khách, khớp đủ). Mỗi dòng:
+
+```json
+{ "id": 7, "bookingId": 31, "bookingCode": "WBO261205-7K3QXM", "bookingStatus": "EXPIRED",
+  "customerEmail": "an@example.com", "hotelName": "An Hòa Hotel", "reference": "WBOTT7K3QXM2A",
+  "option": "FULL", "amount": 2900000.00, "receivedAmount": 2900000.00, "status": "PAID",
+  "reviewReason": "LATE_PAYMENT", "applied": false, "transactionId": "FT26120512345",
+  "refundStatus": null, "createdAt": "…", "paidAt": "…" }
+```
+
+### POST /api/v1/payments/{id}/confirm — ADMIN
+
+Body `{ "transaction": "FT26120512345" }` (≤ 80 ký tự: chữ, số, `. _ -`, khoảng trắng). Dùng khi đã thấy tiền trên sao kê mà webhook không về (hoặc khách chuyển sai số tiền rồi bổ sung đủ). Ghi nhận đúng số tiền của yêu cầu theo cùng quy tắc webhook (mục 13). Trả `{ "result": "APPLIED|LATE_PAYMENT|OVERPAID", "payment": { …như GET /api/v1/payments/{id} } }`. 409 khi khoản đã ghi nhận hoặc mã giao dịch đã dùng. Ghi `audit_events` `PAYMENT_CONFIRMED_MANUALLY`.
+
+### POST /api/v1/payments/{id}/refund — ADMIN
+
+Body `{ "reason": "…" }` (bắt buộc, ≤ 450). Chỉ cho khoản `PAID` chưa áp vào đơn (`LATE_PAYMENT`, `OVERPAID`); khoản đã áp được hoàn khi hủy đơn. Tạo yêu cầu hoàn đủ số tiền, gửi email `REFUND_REQUESTED`. 409 khi không đủ điều kiện hoặc đã có yêu cầu hoàn.
+
+### GET /api/v1/refunds
+
+Query: `page`, `size`, `sort` như trên, `status` (`PENDING|REFUNDED|FAILED`). Mỗi dòng: `id`, `paymentId`, `bookingId`, `bookingCode`, `customerEmail`, `hotelName`, `paymentReference`, `transactionId`, `amount`, `reason`, `status`, `reference`, `createdAt`, `refundedAt`.
+
+### POST /api/v1/refunds/{id}/complete — ADMIN
+
+Body `{ "reference": "FT26120599" }` (mã giao dịch chuyển trả, quy tắc như `transaction`). `PENDING` → `REFUNDED`, gửi email `REFUND_COMPLETED`, ghi `audit_events` `REFUND_COMPLETED`. 409 khi đã xử lý.
