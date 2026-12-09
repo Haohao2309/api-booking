@@ -60,7 +60,35 @@ public class BookingController {
   @PostMapping("/{id}/cancel")
   public Object cancel(@PathVariable long id, @Valid @RequestBody(required = false) CancelRequest body) {
     return ApiResponse.success(
-        "Đã hủy đơn đặt phòng", bookings.cancelMine(id, body == null ? null : body.reason()), 200);
+        "Đã hủy đơn đặt phòng", bookings.cancel(id, body == null ? null : body.reason()), 200);
+  }
+
+  // ---- Staff (ADMIN, RECEPTIONIST) ----
+
+  @GetMapping
+  public Object list(
+      @RequestParam(defaultValue = "0") int page,
+      @RequestParam(defaultValue = "20") int size,
+      @RequestParam(defaultValue = "checkIn,asc") String sort,
+      @RequestParam(required = false) String status,
+      @RequestParam(required = false) Long hotelId,
+      @RequestParam(required = false) String q) {
+    return ApiResponse.ok(bookings.list(page(page, size, sort), status, hotelId, q));
+  }
+
+  @PostMapping("/{id}/confirm")
+  public Object confirm(@PathVariable long id) {
+    return ApiResponse.success("Đã xác nhận đơn", bookings.confirm(id), 200);
+  }
+
+  @PostMapping("/{id}/check-in")
+  public Object checkIn(@PathVariable long id) {
+    return ApiResponse.success("Đã nhận phòng", bookings.checkIn(id), 200);
+  }
+
+  @PostMapping("/{id}/check-out")
+  public Object checkOut(@PathVariable long id) {
+    return ApiResponse.success("Đã trả phòng", bookings.checkOut(id), 200);
   }
 
   public record CancelRequest(@Size(max = 500) String reason) {}

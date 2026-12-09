@@ -91,6 +91,16 @@ public class InventoryRepository {
         booking);
   }
 
+  /** Frees the nights from {@code from} on, e.g. when a guest checks out early. */
+  public void releaseFrom(long booking, LocalDate from) {
+    db.update(
+        "update room_inventory set"
+            + " state='AVAILABLE',booking_room_id=null,hold_expires_at=null,version=version+1,updated_at=current_timestamp"
+            + " where stay_date>=? and booking_room_id in(select id from booking_rooms where booking_id=?)",
+        from,
+        booking);
+  }
+
   public void lockBookingRooms(long booking, long legacyRoom) {
     var ids =
         db.queryForList(
