@@ -259,4 +259,23 @@ Không cần đăng nhập, chỉ đọc. Mọi danh sách phân trang ở serve
 - Tham số sai (thiếu một trong hai ngày, ngày quá khứ, `minPrice > maxPrice`, `size` ngoài khoảng, sort ngoài danh sách, sai kiểu) trả 400.
 - Kết quả tìm phòng chỉ để tham khảo; server kiểm tra lại khi tạo đơn.
 - `status` của phòng (`AVAILABLE`/`BOOKED`) là trạng thái hôm nay, không thay cho kết quả tìm theo ngày.
-=======
+
+## 10. Khách sạn, loại phòng và điểm đến (28/11/2026, cập nhật 01/12/2026: nhiều khách sạn)
+
+Hệ thống bán **nhiều khách sạn**. Khách tìm khách sạn theo điểm đến và kỳ lưu trú, chọn khách sạn, rồi chọn loại phòng. Không cần đăng nhập, chỉ đọc. Danh sách phân trang ở server.
+
+| Method/path | Query | Kết quả |
+| --- | --- | --- |
+| GET /api/v1/hotels | `destination` (≤ 100 ký tự, khớp thành phố, tên hoặc địa chỉ, không phân biệt hoa thường), `checkIn`, `checkOut` (gửi cùng nhau, từ hôm nay, 1–365 đêm), `guests` 1–100, `rooms` 1–10 (mặc định 1), `minPrice`, `maxPrice`, `sort` ∈ `id,name,price` + `asc/desc` (mặc định `price,asc`), `page`, `size` | `{id,name,address,city,checkInTime,checkOutTime,roomTypeCount,matchingRoomTypes,minPrice,coverImage}`. Chỉ trả khách sạn có ít nhất một loại phòng đang bán phù hợp tiêu chí. `minPrice` là giá thấp nhất trong các loại phù hợp; `matchingRoomTypes` là số loại phù hợp |
+| GET /api/v1/hotels/{id} | – | `{id,name,address,city,contactEmail,phone,latitude,longitude,timezone,checkInTime,checkOutTime,cancellationPolicy,roomTypeCount,minPrice,coverImage,amenities[]}`. Không tồn tại trả 404 |
+| GET /api/v1/hotels/{id}/room-types | Như `/hotels` trừ `destination`; `sort` ∈ `id,name,price,capacity` | Loại phòng đang bán của khách sạn: `{id,hotelId,name,description,capacity,price,totalRooms,availableRooms,coverImage,amenities[]}`. Chỉ trả loại còn ít nhất `rooms` phòng bán được và `capacity × rooms ≥ guests`. Khách sạn không tồn tại trả 404 |
+| GET /api/v1/room-types/{id} | `checkIn`, `checkOut` (tùy chọn) | `{id,hotelId,hotelName,name,description,capacity,price,totalRooms,availableRooms,images[],amenities[]}`. Loại ngừng bán trả 404 |
+| GET /api/v1/destinations | `page`, `size` (mặc định 12) | `{city,hotelCount,minPrice}`: thành phố có khách sạn đang bán, nhiều khách sạn trước |
+
+- `totalRooms`: số phòng không bị khóa của loại. `availableRooms`: số phòng trong đó còn trống cho **mọi đêm** của `[checkIn, checkOut)`; khi không gửi ngày thì bằng `totalRooms`.
+- `price`/`minPrice` là giá mỗi phòng mỗi đêm. Server tính lại tiền khi tạo đơn.
+- `coverImage` của khách sạn là ảnh đầu tiên của loại phòng rẻ nhất có ảnh; có thể `null`.
+- `destination` so khớp theo `lower()` của PostgreSQL: database phải dùng locale Unicode (UTF-8/ICU), không dùng locale `C`. Chưa hỗ trợ tìm không dấu ("Da Nang").
+- Dịch vụ và điểm đến gần của một khách sạn: `GET /api/v1/services?hotelId=`, `GET /api/v1/suggestions?hotelId=` (mục 9).
+- `GET /api/v1/rooms` (mục 9) vẫn giữ để tương thích; giao diện khách dùng `hotels` và `room-types`.
+- Đã bỏ `GET /api/v1/hotel`, `GET /api/v1/room-types` (bản một khách sạn, chưa phát hành) và biến `APP_HOTEL_ID`.
