@@ -279,3 +279,177 @@ Hệ thống bán **nhiều khách sạn**. Khách tìm khách sạn theo điể
 - Dịch vụ và điểm đến gần của một khách sạn: `GET /api/v1/services?hotelId=`, `GET /api/v1/suggestions?hotelId=` (mục 9).
 - `GET /api/v1/rooms` (mục 9) vẫn giữ để tương thích; giao diện khách dùng `hotels` và `room-types`.
 - Đã bỏ `GET /api/v1/hotel`, `GET /api/v1/room-types` (bản một khách sạn, chưa phát hành) và biến `APP_HOTEL_ID`.
+
+## 11. Đặt phòng — khách hàng (04/12/2026)
+
+Đặt theo **loại phòng**: khách chọn loại phòng, kỳ lưu trú `[checkIn, checkOut)`, số khách, số phòng và dịch vụ. Server chọn phòng cụ thể, tính toàn bộ tiền và giữ phòng. Client không gửi giá, trạng thái hay userId.
+
+Trạng thái đơn: `PENDING` (đang giữ phòng, chờ thanh toán hoặc khách sạn xác nhận) → `CONFIRMED` → `CHECKED_IN` → `COMPLETED` (đã trả phòng); `CANCELLED`; `EXPIRED` (hết thời gian giữ phòng mà chưa thanh toán, xem mục 13). Đơn `PENDING`, `CONFIRMED`, `CHECKED_IN` chiếm phòng.
+
+### POST /api/v1/bookings — CUSTOMER
+
+Header bắt buộc `Idempotency-Key` (8–100 ký tự `A-Z a-z 0-9 - _`), cần CSRF.
+
+```json
+{
+  "roomTypeId": 12,
+  "checkIn": "2026-12-20",
+  "checkOut": "2026-12-22",
+  "guests": 2,
+  "rooms": 1,
+  "services": [{ "serviceId": 5, "quantity": 2 }],
+  "note": "Phòng tầng cao nếu có"
+}
+```
+
+- `rooms` 1–10; `guests` từ `rooms` đến `sức chứa × rooms`; kỳ lưu trú 1–30 đêm, nhận phòng từ hôm nay theo múi giờ khách sạn; dịch vụ phải thuộc khách sạn của loại phòng và đang mở bán, không trùng; `quantity` 0,01–1000; `note` ≤ 500 ký tự.
+- Giá: `giá loại phòng × số đêm × số phòng + Σ(đơn giá dịch vụ × số lượng)`. Giá được chốt vào đơn.
+- 201 khi tạo mới; 200 trả lại đúng đơn cũ nếu cùng khách gửi lại cùng `Idempotency-Key`.
+- Lỗi: 400 `INVALID_REQUEST`/`VALIDATION_ERROR`; 404 `ROOM_TYPE_NOT_FOUND`; 409 `ROOM_NOT_AVAILABLE` (không đủ phòng trống cho cả kỳ); 409 `STATE_CONFLICT` khi cùng khóa đang được xử lý song song.
+- Đồng thời: khóa các phòng của loại phòng theo thứ tự id rồi kiểm tra lại; `room_inventory` unique `(room_id, stay_date)` chặn lần cuối.
+
+### Dữ liệu đơn (`data`)
+
+```json
+{
+  "booking": {
+    "id": 31, "code": "WBO261204-7K3QXM", "status": "PENDING",
+    "hotelId": 1, "hotelName": "An Hòa Hotel", "roomTypeId": 12, "roomTypeName": "Deluxe",
+    "rooms": 1, "checkIn": "2026-12-20", "checkOut": "2026-12-22", "nights": 2, "guests": 2,
+    "totalPrice": 2300000.00, "currency": "VND",
+    "customerName": "Nguyễn An", "customerEmail": "an@example.com", "createdAt": "…"
+  },
+  "pricePerNight": 1000000.00, "note": null,
+  "cancellationPolicy": "FULL_REFUND_24H_V1", "arrivalAt": "…", "freeCancelUntil": "…", "timezone": "Asia/Ho_Chi_Minh",
+  "confirmedAt": null, "checkedInAt": null, "checkedOutAt": null, "cancelledAt": null, "cancellationReason": null,
+  "rooms": [{ "label": "R201 · Phòng 201", "pricePerNight": 1000000.00, "nights": 2, "subtotal": 2000000.00 }],
+  "services": [{ "serviceId": 5, "name": "Bữa sáng", "unit": "suất", "quantity": 2, "unitPrice": 150000.00, "subtotal": 300000.00 }],
+  "roomsTotal": 2000000.00, "servicesTotal": 300000.00,
+  "actions": ["CANCEL"]
+}
+```
+
+`actions` là thao tác người xem được làm lúc này (gợi ý cho giao diện); server vẫn kiểm tra lại khi nhận thao tác.
+
+### GET /api/v1/bookings/me — CUSTOMER
+
+Query: `page` (0), `size` (10, tối đa 100), `sort` `createdAt|checkIn|id,asc|desc` (mặc định `createdAt,desc`), `status` tùy chọn. Trả trang `booking` tóm tắt (như khối `booking` ở trên).
+
+### GET /api/v1/bookings/{id} — đã đăng nhập
+
+Chủ đơn hoặc nhân viên (ADMIN, RECEPTIONIST). Người khác nhận 404 `BOOKING_NOT_FOUND` để không lộ đơn tồn tại.
+
+### POST /api/v1/bookings/{id}/cancel — chủ đơn
+
+Body tùy chọn `{ "reason": "…" }` (≤ 500). Cho phép khi đơn `PENDING`/`CONFIRMED` và chưa tới giờ nhận phòng. Trả đơn sau khi hủy; giải phóng phòng ngay. 409 `STATE_CONFLICT` nếu trạng thái không cho phép hoặc đã đổi. Từ 05/12/2026: đơn đã thanh toán chỉ tự hủy được trước `freeCancelUntil`; hủy sẽ mở hoàn tiền (mục 13).
+## 12. Vận hành đơn — lễ tân và quản trị (04/12/2026)
+
+Vai trò `ADMIN` và `RECEPTIONIST`. Hiện chưa có phân công nhân viên theo khách sạn: nhân viên thấy đơn của mọi khách sạn (lọc bằng `hotelId`).
+
+### GET /api/v1/bookings
+
+Query: `page` (0), `size` (20, tối đa 100), `sort` `checkIn|createdAt|id,asc|desc` (mặc định `checkIn,asc`), `status`, `hotelId`, `q` (mã đơn hoặc email khách, khớp đủ, không phân biệt hoa thường). Trả trang tóm tắt đơn như mục 11. 403 với CUSTOMER.
+
+### Thao tác trạng thái (không có body, cần CSRF)
+
+| Endpoint | Từ → sang | Điều kiện | Phòng |
+| --- | --- | --- | --- |
+| `POST /api/v1/bookings/{id}/confirm` | `PENDING` → `CONFIRMED` | — | `HELD` → `BOOKED` |
+| `POST /api/v1/bookings/{id}/check-in` | `CONFIRMED` → `CHECKED_IN` | Ngày theo múi giờ khách sạn trong `[checkIn, checkOut)` | Giữ nguyên |
+| `POST /api/v1/bookings/{id}/check-out` | `CHECKED_IN` → `COMPLETED` | — | Giải phóng các đêm từ hôm nay (trả phòng sớm) |
+| `POST /api/v1/bookings/{id}/cancel` | `PENDING`/`CONFIRMED` → `CANCELLED` | Nhân viên bắt buộc `reason`; không giới hạn giờ | Giải phóng toàn bộ |
+
+Mỗi thao tác trả đơn sau khi đổi (như mục 11, `actions` của nhân viên gồm `CONFIRM`, `CHECK_IN`, `CHECK_OUT`, `CANCEL`). 409 `STATE_CONFLICT` khi trạng thái không cho phép hoặc người khác vừa đổi (đơn bị khóa `FOR UPDATE` và cập nhật có điều kiện trạng thái). Ghi `audit_events`: `BOOKING_CONFIRMED`, `BOOKING_CHECKED_IN`, `BOOKING_CHECKED_OUT`, `BOOKING_CANCELLED_BY_STAFF`.
+
+## 13. Thanh toán chuyển khoản VietQR, giữ phòng có hạn, hoàn tiền, email — khách hàng (05/12/2026)
+
+- Đơn mới `PENDING` giữ phòng `BOOKING_HOLD_MINUTES` phút (mặc định 15). Hết hạn mà chưa có tiền: đơn chuyển `EXPIRED`, phòng mở bán lại, yêu cầu thanh toán đang mở chuyển `EXPIRED`. Job chạy mỗi 30 giây; phòng hết hạn giữ được tính là trống ngay cả trước khi job chạy.
+- Thanh toán bằng chuyển khoản VietQR vào tài khoản trong biến môi trường `PAYMENT_*`. Chưa cấu hình tài khoản thì `onlinePaymentAvailable=false` và tạo yêu cầu trả 503 `PAYMENT_UNAVAILABLE`.
+- Tiền chỉ được ghi nhận từ webhook ngân hàng (hoặc ADMIN ghi tay, mục 14), không bao giờ từ trình duyệt. Khoản tiền đúng số và đơn còn giữ phòng: thanh toán `PAID`, đơn `PENDING` → `CONFIRMED`, phòng `HELD` → `BOOKED`.
+
+### Khối `payment` trong dữ liệu đơn (mục 11)
+
+```json
+"payment": {
+  "holdExpiresAt": "2026-12-05T03:15:00Z", "onlinePaymentAvailable": true,
+  "depositAmount": 870000, "paidAmount": 0, "dueAmount": 2900000, "refundAmount": 0,
+  "payments": [{ "id": 7, "reference": "WBOTT7K3QXM2A", "option": "FULL", "amount": 2900000.00,
+    "status": "PENDING", "reviewReason": null, "expiresAt": "…", "paidAt": null, "createdAt": "…" }],
+  "refunds": [{ "id": 3, "paymentId": 7, "amount": 2900000.00, "status": "PENDING",
+    "reason": "Hủy đơn: Đổi kế hoạch", "reference": null, "createdAt": "…", "refundedAt": null }]
+}
+```
+
+- `depositAmount` = 30% tổng tiền, làm tròn tới 1.000 ₫. `paidAmount` chỉ tính khoản đã áp vào đơn. `dueAmount` là phần còn phải trả (0 khi đơn hủy/hết hạn). `holdExpiresAt` chỉ có khi đơn `PENDING`.
+- `actions` của chủ đơn có thêm `PAY` khi đơn `PENDING`, còn hạn giữ và chưa trả đồng nào. `CANCEL` không xuất hiện khi đơn đã thanh toán mà quá `freeCancelUntil`.
+- Trạng thái thanh toán: `PENDING` (chờ chuyển khoản), `PAID`, `EXPIRED`. `reviewReason`: `AMOUNT_MISMATCH` (chuyển sai số tiền, vẫn chờ), `LATE_PAYMENT` (tiền tới sau khi đơn hết hạn/hủy hoặc phòng đã bán cho người khác), `OVERPAID` (tiền vượt tổng đơn). Hai lý do sau: tiền không áp vào đơn, nhân viên hoàn lại (mục 14).
+- Trạng thái hoàn tiền: `PENDING` (khách sạn đang chuyển trả), `REFUNDED`, `FAILED`.
+
+### POST /api/v1/bookings/{id}/payments — CUSTOMER, chủ đơn
+
+Header `Idempotency-Key` (như mục 11), cần CSRF. Body `{ "option": "FULL" | "DEPOSIT" }`. Số tiền do server tính.
+
+- 201 tạo yêu cầu mới; 200 trả lại yêu cầu cũ khi gửi lại cùng khóa.
+- 400 option sai/khóa sai; 404 không phải chủ đơn; 403 với nhân viên; 409 `STATE_CONFLICT` khi đơn không còn chờ thanh toán/hết hạn giữ, đã thanh toán, hoặc đã có 5 yêu cầu; 503 `PAYMENT_UNAVAILABLE`.
+
+### GET /api/v1/payments/{id} — chủ đơn hoặc nhân viên
+
+```json
+{
+  "id": 7, "bookingId": 31, "bookingCode": "WBO261205-7K3QXM", "bookingStatus": "PENDING",
+  "reference": "WBOTT7K3QXM2A", "option": "FULL", "amount": 2900000.00, "status": "PENDING",
+  "reviewReason": null, "expiresAt": "…", "paidAt": null, "createdAt": "…",
+  "transfer": { "bankName": "Vietcombank", "bankBin": "970436", "accountNumber": "0071001234567",
+    "accountName": "CONG TY WBO", "amount": 2900000.00, "content": "WBOTT7K3QXM2A",
+    "qrPayload": "000201010212385700…6304ABCD" }
+}
+```
+
+`transfer` chỉ có khi yêu cầu còn `PENDING`. `qrPayload` là chuỗi VietQR (EMVCo); giao diện vẽ chuỗi này thành mã QR. Giao diện hỏi lại endpoint này để biết khi nào tiền về. Người khác nhận 404 `PAYMENT_NOT_FOUND`.
+
+### POST /api/v1/payments/bank-transfers/webhook — dịch vụ đọc sao kê (SePay)
+
+Không cần đăng nhập/CSRF; header `Authorization: Apikey <PAYMENT_WEBHOOK_KEY>` (sai hoặc chưa cấu hình khóa → 401 `WEBHOOK_UNAUTHORIZED`). Body theo định dạng SePay: `id`, `accountNumber`, `code`, `content`, `transferType` (`in`), `transferAmount`, `referenceCode`. Server tìm mã `WBOTT…` trong `code` rồi `content`.
+
+Luôn trả 200 với `data.result`: `APPLIED`, `AMOUNT_MISMATCH`, `LATE_PAYMENT`, `OVERPAID`, `ALREADY_PAID`, `DUPLICATE_EVENT` (cùng `id` gửi lại), `UNKNOWN_REFERENCE`, `IGNORED_ACCOUNT`, `IGNORED` (tiền ra). Mỗi `id` chỉ xử lý một lần (`payment_events` unique). Khóa đơn rồi tới thanh toán, cập nhật có điều kiện, nên webhook lặp hoặc song song không ghi nhận tiền hai lần.
+
+### Hủy và hoàn tiền
+
+- Khách tự hủy: như mục 11; nếu đã thanh toán thì chỉ trước `freeCancelUntil` (sau đó 409, liên hệ khách sạn). Nhân viên hủy được bất cứ lúc nào khi `PENDING`/`CONFIRMED`.
+- Khi hủy, mỗi khoản đã áp vào đơn tạo một yêu cầu hoàn đủ số tiền (`refunds`, `PENDING`). Tiền chuyển khoản được khách sạn chuyển trả thủ công rồi ghi nhận ở mục 14.
+
+### Email
+
+Ghi vào hàng đợi `notifications` trong cùng giao dịch, gửi bằng job mỗi 30 giây khi `MAIL_ENABLED=true`: `PAYMENT_RECEIVED`, `BOOKING_CONFIRMED` (nhân viên xác nhận), `BOOKING_CANCELLED`, `BOOKING_EXPIRED`, `REFUND_REQUESTED`, `REFUND_COMPLETED`. Lỗi gửi thử lại tối đa 5 lần và không ảnh hưởng đơn.
+
+## 14. Đối soát thanh toán và hoàn tiền — lễ tân và quản trị (05/12/2026)
+
+`ADMIN` và `RECEPTIONIST` xem; chỉ `ADMIN` ghi nhận tiền (403 `ACCESS_DENIED` với lễ tân). Tất cả POST cần CSRF.
+
+### GET /api/v1/payments
+
+Query: `page` (0), `size` (20, tối đa 100), `sort` `createdAt|id,asc|desc` (mặc định `createdAt,desc`), `status` (`PENDING|PAID|FAILED|EXPIRED`), `review` (`true`: khoản bị gắn cờ mà chưa có yêu cầu hoàn), `q` (mã thanh toán, mã đơn hoặc email khách, khớp đủ). Mỗi dòng:
+
+```json
+{ "id": 7, "bookingId": 31, "bookingCode": "WBO261205-7K3QXM", "bookingStatus": "EXPIRED",
+  "customerEmail": "an@example.com", "hotelName": "An Hòa Hotel", "reference": "WBOTT7K3QXM2A",
+  "option": "FULL", "amount": 2900000.00, "receivedAmount": 2900000.00, "status": "PAID",
+  "reviewReason": "LATE_PAYMENT", "applied": false, "transactionId": "FT26120512345",
+  "refundStatus": null, "createdAt": "…", "paidAt": "…" }
+```
+
+### POST /api/v1/payments/{id}/confirm — ADMIN
+
+Body `{ "transaction": "FT26120512345" }` (≤ 80 ký tự: chữ, số, `. _ -`, khoảng trắng). Dùng khi đã thấy tiền trên sao kê mà webhook không về (hoặc khách chuyển sai số tiền rồi bổ sung đủ). Ghi nhận đúng số tiền của yêu cầu theo cùng quy tắc webhook (mục 13). Trả `{ "result": "APPLIED|LATE_PAYMENT|OVERPAID", "payment": { …như GET /api/v1/payments/{id} } }`. 409 khi khoản đã ghi nhận hoặc mã giao dịch đã dùng. Ghi `audit_events` `PAYMENT_CONFIRMED_MANUALLY`.
+
+### POST /api/v1/payments/{id}/refund — ADMIN
+
+Body `{ "reason": "…" }` (bắt buộc, ≤ 450). Chỉ cho khoản `PAID` chưa áp vào đơn (`LATE_PAYMENT`, `OVERPAID`); khoản đã áp được hoàn khi hủy đơn. Tạo yêu cầu hoàn đủ số tiền, gửi email `REFUND_REQUESTED`. 409 khi không đủ điều kiện hoặc đã có yêu cầu hoàn.
+
+### GET /api/v1/refunds
+
+Query: `page`, `size`, `sort` như trên, `status` (`PENDING|REFUNDED|FAILED`). Mỗi dòng: `id`, `paymentId`, `bookingId`, `bookingCode`, `customerEmail`, `hotelName`, `paymentReference`, `transactionId`, `amount`, `reason`, `status`, `reference`, `createdAt`, `refundedAt`.
+
+### POST /api/v1/refunds/{id}/complete — ADMIN
+
+Body `{ "reference": "FT26120599" }` (mã giao dịch chuyển trả, quy tắc như `transaction`). `PENDING` → `REFUNDED`, gửi email `REFUND_COMPLETED`, ghi `audit_events` `REFUND_COMPLETED`. 409 khi đã xử lý.

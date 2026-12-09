@@ -1,12 +1,16 @@
 package com.example.api_booking.repository;
 
-import com.example.api_booking.common.api.*;
 import com.example.api_booking.common.exception.BusinessException;
 import java.math.BigDecimal;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.*;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.core.RowMapper;
 import org.springframework.stereotype.Repository;
 
+/** Payment requests, bank events and refunds. Rules live in PaymentService and BookingService. */
 @Repository
 public class PaymentRepository {
   private final JdbcTemplate db;
@@ -24,11 +28,19 @@ public class PaymentRepository {
       BigDecimal amount,
       String currency,
       String status,
+      String option,
       String reviewReason,
-      boolean appliedToBooking,
-      String paymentUrl) {}
+      boolean applied,
+      BigDecimal receivedAmount,
+      Instant expiresAt,
+      Instant paidAt,
+      Instant createdAt) {}
 
-  private final org.springframework.jdbc.core.RowMapper<Payment> mapper =
+  private static Instant instant(Timestamp t) {
+    return t == null ? null : t.toInstant();
+  }
+
+  private static final RowMapper<Payment> MAPPER =
       (r, n) ->
           new Payment(
               r.getLong("id"),
@@ -39,147 +51,323 @@ public class PaymentRepository {
               r.getBigDecimal("amount"),
               r.getString("currency"),
               r.getString("status"),
+              r.getString("payment_option"),
               r.getString("review_reason"),
               r.getBoolean("applied_to_booking"),
-              r.getString("payment_url"));
+              r.getBigDecimal("received_amount"),
+              instant(r.getTimestamp("expires_at")),
+              instant(r.getTimestamp("paid_at")),
+              instant(r.getTimestamp("created_at")));
 
-  public Payment find(long id, boolean lock) {
-    return db
-        .query("select * from payments where id=?" + (lock ? " for update" : ""), mapper, id)
-        .stream()
-        .findFirst()
-        .orElseThrow(BusinessException::missing);
-  }
-
-  public Payment byReference(String provider, String reference) {
-    return db
-        .query(
-            "select * from payments where provider=? and merchant_reference=?",
-            mapper,
-            provider,
-            reference)
-        .stream()
-        .findFirst()
-        .orElseThrow(BusinessException::missing);
-  }
-
-  public Optional<Payment> byKey(long booking, String key) {
-    return db
-        .query("select * from payments where booking_id=? and request_key=?", mapper, booking, key)
+  public Optional<Payment> find(long id, boolean lock) {
+    return db.query("select * from payments where id=?" + (lock ? " for update" : ""), MAPPER, id)
         .stream()
         .findFirst();
   }
 
-  public Payment create(long booking, String provider, BigDecimal amount, String key) {
-    long id =
+  public Optional<Payment> byReference(String reference) {
+    return db.query(
+            "select * from payments where provider='VIETQR' and merchant_reference=?",
+            MAPPER,
+            reference)
+        .stream()
+        .findFirst();
+  }
+
+  public Optional<Payment> byKey(long booking, String key) {
+    return db.query("select * from payments where booking_id=? and request_key=?", MAPPER, booking, key)
+        .stream()
+        .findFirst();
+  }
+
+  public List<Payment> forBooking(long booking) {
+    return db.query("select * from payments where booking_id=? order by id", MAPPER, booking);
+  }
+
+  public long create(
+      long booking, String option, BigDecimal amount, String reference, String key, Instant expires) {
+    return InsertSupport.insert(
+        db,
+        "insert into payments(booking_id,provider,merchant_reference,amount,currency,request_key,"
+            + "payment_option,expires_at) values(?,'VIETQR',?,?,'VND',?,?,?)",
+        booking,
+        reference,
+        amount,
+        key,
+        option,
+        expires == null ? null : Timestamp.from(expires));
+  }
+
+  /**
+   * Records received money. {@code applied} false keeps it off the booking total (late, duplicate
+   * or extra transfer) and {@code review} tells staff why. False when it was already recorded.
+   */
+  public boolean paid(
+      long id, String transaction, BigDecimal received, boolean applied, String review, Long by) {
+    return db.update(
+            "update payments set status='PAID',provider_transaction_id=?,received_amount=?,"
+                + "applied_to_booking=?,review_reason=?,confirmed_by=?,paid_at=current_timestamp,"
+                + "updated_at=current_timestamp where id=? and status in ('PENDING','EXPIRED')",
+            transaction,
+            received,
+            applied,
+            review,
+            by,
+            id)
+        == 1;
+  }
+
+  /** The bank reported a different amount: keep the request open and flag it for staff. */
+  public void mismatch(long id, BigDecimal received, String transaction) {
+    db.update(
+        "update payments set review_reason='AMOUNT_MISMATCH',received_amount=?,"
+            + "provider_transaction_id=coalesce(provider_transaction_id,?),updated_at=current_timestamp"
+            + " where id=? and status in ('PENDING','EXPIRED')",
+        received,
+        transaction,
+        id);
+  }
+
+  /** Open requests of a booking stop being payable (booking cancelled or expired). */
+  public void expireOpen(long booking) {
+    db.update(
+        "update payments set status='EXPIRED',updated_at=current_timestamp where booking_id=? and"
+            + " status='PENDING'",
+        booking);
+  }
+
+  /** First delivery of a bank event; false when the same event arrived before. */
+  public boolean firstEvent(long payment, String provider, String key) {
+    try {
+      db.update(
+          "insert into payment_events(payment_id,provider,event_key) values(?,?,?)",
+          payment,
+          provider,
+          key);
+      return true;
+    } catch (DuplicateKeyException e) {
+      return false;
+    }
+  }
+
+  public BigDecimal appliedTotal(long booking) {
+    return db.queryForObject(
+        "select coalesce(sum(amount),0) from payments where booking_id=? and status='PAID' and"
+            + " applied_to_booking=true",
+        BigDecimal.class,
+        booking);
+  }
+
+  // ---- Refunds ----
+
+  public record Refund(
+      long id,
+      long paymentId,
+      long bookingId,
+      BigDecimal amount,
+      String reason,
+      String status,
+      String reference,
+      Instant createdAt,
+      Instant refundedAt) {}
+
+  private static final RowMapper<Refund> REFUND =
+      (r, n) ->
+          new Refund(
+              r.getLong("id"),
+              r.getLong("payment_id"),
+              r.getLong("booking_id"),
+              r.getBigDecimal("amount"),
+              r.getString("reason"),
+              r.getString("status"),
+              r.getString("provider_refund_id"),
+              instant(r.getTimestamp("created_at")),
+              instant(r.getTimestamp("refunded_at")));
+
+  private static final String REFUNDS =
+      "select r.*, p.booking_id from refunds r join payments p on p.id=r.payment_id";
+
+  public List<Refund> refundsForBooking(long booking) {
+    return db.query(REFUNDS + " where p.booking_id=? order by r.id", REFUND, booking);
+  }
+
+  public Optional<Refund> refund(long id, boolean lock) {
+    if (lock) db.query("select id from refunds where id=? for update", (r, n) -> 0, id);
+    return db.query(REFUNDS + " where r.id=?", REFUND, id).stream().findFirst();
+  }
+
+  /** One refund per payment (unique payment_id); returns empty when it already exists. */
+  public Optional<Long> requestRefund(Payment payment, String reason, Long by) {
+    if (!db.queryForList("select id from refunds where payment_id=?", Long.class, payment.id())
+        .isEmpty()) return Optional.empty();
+    return Optional.of(
         InsertSupport.insert(
             db,
-            "insert into"
-                + " payments(booking_id,provider,merchant_reference,amount,currency,request_key)"
-                + " values(?,?,?,?,'VND',?)",
-            booking,
-            provider,
-            "PAY" + UUID.randomUUID().toString().replace("-", ""),
-            amount,
-            key);
-    return find(id, false);
+            "insert into refunds(payment_id,idempotency_key,amount,reason,requested_by)"
+                + " values(?,?,?,?,?)",
+            payment.id(),
+            "RF-" + payment.reference(),
+            payment.amount(),
+            reason,
+            by));
   }
 
-  public void url(long id, String url) {
-    db.update("update payments set payment_url=?,updated_at=current_timestamp where id=?", url, id);
-  }
+  // ---- Staff desk ----
 
-  public void paid(long id, String transaction, boolean applied, String review) {
-    db.update(
-        "update payments set"
-            + " status='PAID',provider_transaction_id=?,paid_at=current_timestamp,applied_to_booking=?,review_reason=?,updated_at=current_timestamp"
-            + " where id=?",
-        transaction,
-        applied,
-        review,
-        id);
-  }
+  public record DeskPayment(
+      long id,
+      long bookingId,
+      String bookingCode,
+      String bookingStatus,
+      String customerEmail,
+      String hotelName,
+      String reference,
+      String option,
+      BigDecimal amount,
+      BigDecimal receivedAmount,
+      String status,
+      String reviewReason,
+      boolean applied,
+      String transactionId,
+      String refundStatus,
+      Instant createdAt,
+      Instant paidAt) {}
 
-  public void failed(long id) {
-    db.update(
-        "update payments set status='FAILED',updated_at=current_timestamp where id=? and"
-            + " status='PENDING'",
-        id);
-  }
+  private static final RowMapper<DeskPayment> DESK =
+      (r, n) ->
+          new DeskPayment(
+              r.getLong("id"),
+              r.getLong("booking_id"),
+              r.getString("booking_code"),
+              r.getString("booking_status"),
+              r.getString("customer_email"),
+              r.getString("hotel_name"),
+              r.getString("merchant_reference"),
+              r.getString("payment_option"),
+              r.getBigDecimal("amount"),
+              r.getBigDecimal("received_amount"),
+              r.getString("status"),
+              r.getString("review_reason"),
+              r.getBoolean("applied_to_booking"),
+              r.getString("provider_transaction_id"),
+              r.getString("refund_status"),
+              instant(r.getTimestamp("created_at")),
+              instant(r.getTimestamp("paid_at")));
 
-  public boolean eventExists(String provider, String key) {
-    return db.queryForObject(
-            "select count(*) from payment_events where provider=? and event_key=?",
-            Long.class,
-            provider,
-            key)
-        > 0;
-  }
-
-  public void event(long id, String provider, String key) {
-    db.update(
-        "insert into payment_events(payment_id,provider,event_key) values(?,?,?)",
-        id,
-        provider,
-        key);
-  }
-
-  public List<Payment> forBooking(long id) {
-    return db.query("select * from payments where booking_id=? order by id", mapper, id);
-  }
-
-  public PageResponse<Payment> reviews(PageQuery p) {
-    long count =
-        db.queryForObject(
-            "select count(*) from payments where review_reason is not null", Long.class);
-    return PageResponse.of(
+  /**
+   * Payments for the desk. {@code review} true: flagged ones that still need a person (no refund
+   * opened yet). {@code q} matches the payment reference, booking code or guest email exactly.
+   */
+  public com.example.api_booking.common.api.PageResponse<DeskPayment> desk(
+      com.example.api_booking.common.api.PageQuery p, String status, boolean review, String q) {
+    StringBuilder where = new StringBuilder(" where 1=1");
+    List<Object> args = new ArrayList<>();
+    if (status != null) {
+      where.append(" and p.status=?");
+      args.add(status);
+    }
+    if (review) where.append(" and p.review_reason is not null and r.id is null");
+    if (q != null) {
+      where.append(
+          " and (upper(p.merchant_reference)=upper(?) or upper(b.booking_code)=upper(?) or"
+              + " lower(b.customer_email)=lower(?))");
+      args.add(q);
+      args.add(q);
+      args.add(q);
+    }
+    String from =
+        " from payments p join bookings b on b.id=p.booking_id left join hotels h on"
+            + " h.id=b.hotel_id left join refunds r on r.payment_id=p.id";
+    long count = db.queryForObject("select count(*)" + from + where, Long.class, args.toArray());
+    args.add(p.size());
+    args.add(p.offset());
+    return com.example.api_booking.common.api.PageResponse.of(
         db.query(
-            "select * from payments where review_reason is not null order by id limit ? offset ?",
-            mapper,
-            p.size(),
-            p.offset()),
+            "select p.*, b.booking_code, b.status booking_status, b.customer_email, h.name"
+                + " hotel_name, r.status refund_status"
+                + from
+                + where
+                + " order by p."
+                + p.order().replace(", id", ", p.id")
+                + " limit ? offset ?",
+            DESK,
+            args.toArray()),
         p.page(),
         p.size(),
         count);
   }
 
-  public record Refund(
+  public record DeskRefund(
       long id,
       long paymentId,
+      long bookingId,
+      String bookingCode,
+      String customerEmail,
+      String hotelName,
+      String paymentReference,
+      String transactionId,
       BigDecimal amount,
       String reason,
       String status,
-      String providerRefundId) {}
+      String reference,
+      Instant createdAt,
+      Instant refundedAt) {}
 
-  private final org.springframework.jdbc.core.RowMapper<Refund> refundMapper =
-      (r, n) ->
-          new Refund(
-              r.getLong("id"),
-              r.getLong("payment_id"),
-              r.getBigDecimal("amount"),
-              r.getString("reason"),
-              r.getString("status"),
-              r.getString("provider_refund_id"));
-
-  public Optional<Refund> refundByKey(String key) {
-    return db.query("select * from refunds where idempotency_key=?", refundMapper, key).stream()
-        .findFirst();
+  public com.example.api_booking.common.api.PageResponse<DeskRefund> refundDesk(
+      com.example.api_booking.common.api.PageQuery p, String status) {
+    String where = status == null ? "" : " where r.status=?";
+    Object[] filter = status == null ? new Object[0] : new Object[] {status};
+    String from =
+        " from refunds r join payments p on p.id=r.payment_id join bookings b on b.id=p.booking_id"
+            + " left join hotels h on h.id=b.hotel_id";
+    long count = db.queryForObject("select count(*)" + from + where, Long.class, filter);
+    List<Object> args = new ArrayList<>(List.of(filter));
+    args.add(p.size());
+    args.add(p.offset());
+    return com.example.api_booking.common.api.PageResponse.of(
+        db.query(
+            "select r.*, p.booking_id, b.booking_code, b.customer_email, h.name hotel_name,"
+                + " p.merchant_reference, p.provider_transaction_id"
+                + from
+                + where
+                + " order by r."
+                + p.order().replace(", id", ", r.id")
+                + " limit ? offset ?",
+            (r, n) ->
+                new DeskRefund(
+                    r.getLong("id"),
+                    r.getLong("payment_id"),
+                    r.getLong("booking_id"),
+                    r.getString("booking_code"),
+                    r.getString("customer_email"),
+                    r.getString("hotel_name"),
+                    r.getString("merchant_reference"),
+                    r.getString("provider_transaction_id"),
+                    r.getBigDecimal("amount"),
+                    r.getString("reason"),
+                    r.getString("status"),
+                    r.getString("provider_refund_id"),
+                    instant(r.getTimestamp("created_at")),
+                    instant(r.getTimestamp("refunded_at"))),
+            args.toArray()),
+        p.page(),
+        p.size(),
+        count);
   }
 
-  public Optional<Refund> refundForPayment(long id) {
-    return db.query("select * from refunds where payment_id=?", refundMapper, id).stream()
-        .findFirst();
+  /** PENDING → REFUNDED with the bank reference of the transfer back; false if already done. */
+  public boolean completeRefund(long id, String reference, long by) {
+    return db.update(
+            "update refunds set status='REFUNDED',provider_refund_id=?,completed_by=?,"
+                + "refunded_at=current_timestamp,updated_at=current_timestamp where id=? and"
+                + " status='PENDING'",
+            reference,
+            by,
+            id)
+        == 1;
   }
 
-  public Refund requestFullRefund(Payment payment, String reason, String key) {
-    long id =
-        InsertSupport.insert(
-            db,
-            "insert into refunds(payment_id,idempotency_key,amount,reason) values(?,?,?,?)",
-            payment.id(),
-            key,
-            payment.amount(),
-            reason);
-    return db.queryForObject("select * from refunds where id=?", refundMapper, id);
+  public static BusinessException missing() {
+    return new BusinessException(404, "PAYMENT_NOT_FOUND", "Không tìm thấy giao dịch thanh toán");
   }
 }

@@ -1,39 +1,30 @@
 package com.example.api_booking.dto;
 
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
+import java.math.BigDecimal;
 import java.time.LocalDate;
+import java.util.List;
 
+/**
+ * A customer books {@code rooms} rooms of one room type for {@code [checkIn, checkOut)}. The
+ * server picks the physical rooms and computes every price; the client sends no amount.
+ */
 public record BookingRequest(
-    @Positive Long roomId,
+    @NotNull @Positive Long roomTypeId,
     @NotNull LocalDate checkIn,
     @NotNull LocalDate checkOut,
-    @Min(1) @Max(100) int guests,
-    @Size(max = 10) java.util.List<@NotNull @jakarta.validation.Valid RoomSelection> rooms,
-    @Size(max = 20) java.util.List<@NotNull @jakarta.validation.Valid ServiceSelection> services) {
-  public record RoomSelection(@Positive long roomId) {}
+    @NotNull @Min(1) @Max(100) Integer guests,
+    @NotNull @Min(1) @Max(10) Integer rooms,
+    @Size(max = 20) List<@NotNull @Valid ServiceSelection> services,
+    @Size(max = 500) String note) {
 
   public record ServiceSelection(
-      @Positive long serviceId,
-      @NotNull @DecimalMin("0.01") @Digits(integer = 6, fraction = 2)
-          java.math.BigDecimal quantity) {}
+      @NotNull @Positive Long serviceId,
+      @NotNull @DecimalMin("0.01") @DecimalMax("1000") @Digits(integer = 6, fraction = 2)
+          BigDecimal quantity) {}
 
-  public java.util.List<Long> selectedRooms() {
-    if (roomId != null && rooms != null && !rooms.isEmpty())
-      throw com.example.api_booking.common.exception.BusinessException.invalid(
-          "Chỉ gửi roomId hoặc rooms");
-    var ids =
-        roomId != null
-            ? java.util.List.of(roomId)
-            : rooms == null
-                ? java.util.List.<Long>of()
-                : rooms.stream().map(RoomSelection::roomId).sorted().toList();
-    if (ids.isEmpty() || ids.stream().distinct().count() != ids.size())
-      throw com.example.api_booking.common.exception.BusinessException.invalid(
-          "Danh sách phòng rỗng hoặc trùng");
-    return ids;
-  }
-
-  public java.util.List<ServiceSelection> selectedServices() {
-    return services == null ? java.util.List.of() : services;
+  public List<ServiceSelection> selectedServices() {
+    return services == null ? List.of() : services;
   }
 }

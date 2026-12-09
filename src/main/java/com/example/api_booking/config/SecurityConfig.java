@@ -31,7 +31,8 @@ public class SecurityConfig {
         .addFilterBefore(
             new AccountSessionFilter(accountUsers),
             org.springframework.security.web.access.intercept.AuthorizationFilter.class)
-        .csrf(Customizer.withDefaults())
+        // The bank webhook is server-to-server and checks its own key instead of a CSRF token.
+        .csrf(csrf -> csrf.ignoringRequestMatchers("/api/v1/payments/bank-transfers/webhook"))
         .formLogin(AbstractHttpConfigurer::disable)
         .httpBasic(AbstractHttpConfigurer::disable)
         .logout(AbstractHttpConfigurer::disable)
@@ -70,6 +71,8 @@ public class SecurityConfig {
                     .permitAll()
                     .requestMatchers(HttpMethod.GET, "/api/rooms", "/api/rooms/*")
                     .permitAll()
+                    .requestMatchers(HttpMethod.POST, "/api/v1/payments/bank-transfers/webhook")
+                    .permitAll()
                     .requestMatchers("/api/admin/**")
                     .hasRole("ADMIN")
                     .requestMatchers(HttpMethod.POST, "/api/rooms")
@@ -87,6 +90,30 @@ public class SecurityConfig {
                         "/api/bookings/*/confirm",
                         "/api/bookings/*/check-in",
                         "/api/bookings/*/check-out")
+                    .hasAnyRole("ADMIN", "RECEPTIONIST")
+                    // Booking v1: services check ownership; GET /{id} and cancel need a login.
+                    .requestMatchers(HttpMethod.POST, "/api/v1/bookings")
+                    .hasRole("CUSTOMER")
+                    .requestMatchers(HttpMethod.GET, "/api/v1/bookings/me")
+                    .hasRole("CUSTOMER")
+                    .requestMatchers(HttpMethod.POST, "/api/v1/bookings/*/payments")
+                    .hasRole("CUSTOMER")
+                    // Reconciliation desk: staff read; the service lets only ADMIN record money.
+                    .requestMatchers(HttpMethod.GET, "/api/v1/payments", "/api/v1/refunds")
+                    .hasAnyRole("ADMIN", "RECEPTIONIST")
+                    .requestMatchers(
+                        HttpMethod.POST,
+                        "/api/v1/payments/*/confirm",
+                        "/api/v1/payments/*/refund",
+                        "/api/v1/refunds/*/complete")
+                    .hasRole("ADMIN")
+                    .requestMatchers(HttpMethod.GET, "/api/v1/bookings")
+                    .hasAnyRole("ADMIN", "RECEPTIONIST")
+                    .requestMatchers(
+                        HttpMethod.POST,
+                        "/api/v1/bookings/*/confirm",
+                        "/api/v1/bookings/*/check-in",
+                        "/api/v1/bookings/*/check-out")
                     .hasAnyRole("ADMIN", "RECEPTIONIST")
                     .anyRequest()
                     .authenticated())

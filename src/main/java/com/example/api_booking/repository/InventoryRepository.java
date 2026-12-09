@@ -40,6 +40,8 @@ public class InventoryRepository {
       LocalDate start,
       LocalDate end,
       Instant expires) {
+    // expires: end of the payment hold; null means held until confirmed or cancelled.
+    java.sql.Timestamp until = expires == null ? null : java.sql.Timestamp.from(expires);
     int nights = Math.toIntExact(java.time.temporal.ChronoUnit.DAYS.between(start, end));
     long line =
         InsertSupport.insert(
@@ -68,13 +70,14 @@ public class InventoryRepository {
             room,
             day,
             line,
-            java.sql.Timestamp.from(expires));
+            until);
       else if (db.update(
               "update room_inventory set"
                   + " state='HELD',booking_room_id=?,hold_expires_at=?,version=version+1,updated_at=current_timestamp"
-                  + " where room_id=? and stay_date=? and state='AVAILABLE'",
+                  + " where room_id=? and stay_date=? and (state='AVAILABLE' or (state='HELD' and"
+                  + " hold_expires_at<=current_timestamp))",
               line,
-              java.sql.Timestamp.from(expires),
+              until,
               room,
               day)
           != 1) throw new BusinessException(409, "ROOM_NOT_AVAILABLE", "Phòng không còn trống");
@@ -87,6 +90,32 @@ public class InventoryRepository {
             + " state='AVAILABLE',booking_room_id=null,hold_expires_at=null,version=version+1,updated_at=current_timestamp"
             + " where booking_room_id in(select id from booking_rooms where booking_id=?)",
         booking);
+  }
+
+  /** Frees the nights from {@code from} on, e.g. when a guest checks out early. */
+  public void releaseFrom(long booking, LocalDate from) {
+    db.update(
+        "update room_inventory set"
+            + " state='AVAILABLE',booking_room_id=null,hold_expires_at=null,version=version+1,updated_at=current_timestamp"
+            + " where stay_date>=? and booking_room_id in(select id from booking_rooms where booking_id=?)",
+        from,
+        booking);
+  }
+
+  /** True while every night of the booking is still held or booked for it. */
+  public boolean intact(long booking) {
+    Long nights =
+        db.queryForObject(
+            "select coalesce(sum(number_of_nights),0) from booking_rooms where booking_id=?",
+            Long.class,
+            booking);
+    Long held =
+        db.queryForObject(
+            "select count(*) from room_inventory where state in ('HELD','BOOKED') and"
+                + " booking_room_id in(select id from booking_rooms where booking_id=?)",
+            Long.class,
+            booking);
+    return nights > 0 && nights.equals(held);
   }
 
   public void lockBookingRooms(long booking, long legacyRoom) {
