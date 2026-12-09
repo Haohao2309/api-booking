@@ -160,7 +160,8 @@ class BookingApiTests {
             .andExpect(jsonPath("$.data.servicesTotal").value(300000.0))
             .andExpect(jsonPath("$.data.booking.totalPrice").value(2300000.0))
             .andExpect(jsonPath("$.data.rooms", hasSize(1)))
-            .andExpect(jsonPath("$.data.actions[0]").value("CANCEL"));
+            .andExpect(jsonPath("$.data.actions").value(org.hamcrest.Matchers.contains("PAY", "CANCEL")))
+            .andExpect(jsonPath("$.data.payment.holdExpiresAt").isNotEmpty());
     long id = id(created);
     assertThat(db.queryForObject(
             "select count(*) from room_inventory i join booking_rooms br on br.id=i.booking_room_id"

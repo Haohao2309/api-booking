@@ -48,7 +48,8 @@ public class BookingRepository {
       Instant checkedInAt,
       Instant checkedOutAt,
       Instant cancelledAt,
-      String cancellationReason) {}
+      String cancellationReason,
+      Instant holdExpiresAt) {}
 
   private static Instant instant(Timestamp t) {
     return t == null ? null : t.toInstant();
@@ -84,7 +85,8 @@ public class BookingRepository {
               instant(r.getTimestamp("checked_in_at")),
               instant(r.getTimestamp("checked_out_at")),
               instant(r.getTimestamp("cancelled_at")),
-              r.getString("cancellation_reason"));
+              r.getString("cancellation_reason"),
+              instant(r.getTimestamp("hold_expires_at")));
 
   private static final String SELECT =
       "select b.*, h.name hotel_name from bookings b left join hotels h on h.id=b.hotel_id";
@@ -219,13 +221,15 @@ public class BookingRepository {
       String code,
       String note,
       Instant arrival,
-      Instant freeUntil) {
+      Instant freeUntil,
+      Instant holdUntil) {
     return InsertSupport.insert(
         db,
         "insert into bookings(room_id,customer_id,customer_name,customer_email,room_name,check_in,"
             + "check_out,guests,price_per_night,total_price,request_key,booking_code,hotel_id,"
             + "room_type_id,room_count,note,cancellation_policy_snapshot,check_in_at,"
-            + "free_cancel_until,hotel_timezone_snapshot) values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            + "free_cancel_until,hotel_timezone_snapshot,hold_expires_at)"
+            + " values(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
         firstRoom,
         customer,
         name,
@@ -245,15 +249,37 @@ public class BookingRepository {
         type.policy(),
         Timestamp.from(arrival),
         Timestamp.from(freeUntil),
-        type.timezone());
+        type.timezone(),
+        holdUntil == null ? null : Timestamp.from(holdUntil));
   }
 
-  /** PENDING → CONFIRMED; false when another request changed the booking first. */
-  public boolean confirm(long id, long actor) {
+  /**
+   * PENDING → CONFIRMED and the hold no longer expires; false when another request changed the
+   * booking first. {@code actor} is null when a verified payment confirms it.
+   */
+  public boolean confirm(long id, Long actor) {
     return db.update(
-            "update bookings set status='CONFIRMED',confirmed_by=?,confirmed_at=current_timestamp"
-                + " where id=? and status='PENDING'",
+            "update bookings set status='CONFIRMED',confirmed_by=?,confirmed_at=current_timestamp,"
+                + "hold_expires_at=null where id=? and status='PENDING'",
             actor,
+            id)
+        == 1;
+  }
+
+  /** PENDING bookings whose payment hold has run out, oldest first. */
+  public List<Long> overdue(int limit) {
+    return db.queryForList(
+        "select id from bookings where status='PENDING' and hold_expires_at is not null and"
+            + " hold_expires_at<=current_timestamp order by hold_expires_at limit ?",
+        Long.class,
+        limit);
+  }
+
+  /** PENDING → EXPIRED once the hold has run out. */
+  public boolean expire(long id) {
+    return db.update(
+            "update bookings set status='EXPIRED' where id=? and status='PENDING' and"
+                + " hold_expires_at is not null and hold_expires_at<=current_timestamp",
             id)
         == 1;
   }
