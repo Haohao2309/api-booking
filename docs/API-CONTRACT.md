@@ -453,3 +453,68 @@ Query: `page`, `size`, `sort` như trên, `status` (`PENDING|REFUNDED|FAILED`). 
 ### POST /api/v1/refunds/{id}/complete — ADMIN
 
 Body `{ "reference": "FT26120599" }` (mã giao dịch chuyển trả, quy tắc như `transaction`). `PENDING` → `REFUNDED`, gửi email `REFUND_COMPLETED`, ghi `audit_events` `REFUND_COMPLETED`. 409 khi đã xử lý.
+
+## 15. Quản trị — ADMIN (05/12/2026)
+
+Tất cả dưới `/api/v1/admin`, chỉ `ADMIN` (403 với vai trò khác, 401 khi chưa đăng nhập). POST/PUT/DELETE cần CSRF. Danh sách: `page` (0), `size` (20, tối đa 100), `sort` như từng mục.
+
+**Phiên bản:** dữ liệu sửa được có `version`. `GET` chi tiết, tạo và sửa trả header `ETag: "<version>"`. `PUT` bắt buộc `If-Match: "<version>"` (thiếu/sai định dạng 400); người khác đã sửa trước → 409 `VERSION_CONFLICT`. Mã/email/mã số thuế trùng → 409 `DATA_CONFLICT`. Mọi thao tác ghi `audit_events`.
+
+### Khách sạn
+
+| Endpoint | Ghi chú |
+| --- | --- |
+| `GET /hotels?q=&sort=id\|name,asc\|desc` | `q` khớp một phần tên hoặc thành phố |
+| `GET /hotels/{id}` | 404 `HOTEL_NOT_FOUND` |
+| `POST /hotels` | 201 |
+| `PUT /hotels/{id}` | `If-Match` |
+
+Body: `name` (≤150), `address` (≤255), `city` (≤100, tùy chọn), `contactEmail`, `phone` (8–15 số, có thể có `+`), `latitude`/`longitude` (cùng có hoặc cùng bỏ), `timezone` (IANA, ví dụ `Asia/Ho_Chi_Minh`), `checkInTime`, `checkOutTime` (`HH:mm`), `cancellationPolicy` (`FULL_REFUND_24H_V1`). Dữ liệu trả thêm `roomTypes`, `rooms`, `version`. Đơn đã đặt giữ giờ nhận phòng, múi giờ và chính sách lúc đặt.
+
+### Loại phòng và giá
+
+| Endpoint | Ghi chú |
+| --- | --- |
+| `GET /room-types?hotelId=&active=&sort=id\|name,…` | |
+| `GET /room-types/{id}` | 404 `ROOM_TYPE_NOT_FOUND` |
+| `POST /room-types` | 201; khách sạn phải tồn tại |
+| `PUT /room-types/{id}` | `If-Match`; không đổi `hotelId` (400) |
+
+Body: `hotelId`, `name` (≤100), `description`, `capacity` (1–100), `basePrice` (số nguyên ₫ ≥ 1), `active`. Giá và sức chứa mới chỉ áp cho đơn mới. `active=false`: ngừng bán, biến mất khỏi catalog công khai; đơn cũ giữ nguyên.
+
+### Phòng vật lý
+
+| Endpoint | Ghi chú |
+| --- | --- |
+| `GET /rooms?hotelId=&roomTypeId=&q=&sort=code\|id,…` | `q` khớp một phần mã hoặc tên phòng |
+| `GET /rooms/{id}` | 404 `ROOM_NOT_FOUND` |
+| `POST /rooms` | 201; loại phòng phải đang bán |
+| `PUT /rooms/{id}` | `If-Match`; đổi loại phòng bị chặn (409) khi phòng còn đơn chưa trả phòng |
+| `POST /rooms/{id}/lock`, `/unlock` | Ngừng/mở bán; 409 nếu đã ở trạng thái đó |
+
+Body: `code` (≤50, chữ/số `. _ -`, duy nhất), `name` (≤150), `roomTypeId`, `floorNumber` (−5…200, tùy chọn). Giá và sức chứa lấy từ loại phòng. Dữ liệu: `id, code, name, roomTypeId, roomTypeName, hotelId, hotelName, floorNumber, locked, upcomingBookings, version`. Phòng ngừng bán không còn được chọn cho đơn mới; đơn đang giữ phòng vẫn hợp lệ (`upcomingBookings` cho biết số đơn cần sắp xếp).
+
+### Tài khoản
+
+| Endpoint | Ghi chú |
+| --- | --- |
+| `GET /users?q=&role=&enabled=&sort=id\|email\|createdAt,…` | `q` khớp một phần email hoặc tên; không trả mật khẩu |
+| `PUT /users/{id}/role` | Body `{ "role": "ADMIN" \| "RECEPTIONIST" \| "CUSTOMER" }`; mỗi tài khoản một vai trò |
+| `POST /users/{id}/lock`, `/unlock` | Khóa/mở khóa |
+
+Không tự đổi vai trò/khóa chính mình (409). Luôn còn ít nhất một ADMIN đang hoạt động (409). Đổi vai trò hoặc khóa làm phiên đăng nhập hiện tại của tài khoản đó hết hiệu lực. Dữ liệu: `id, email, fullName, phone, role, enabled, createdAt, lastLogin`.
+
+### Đối tác
+
+| Endpoint | Ghi chú |
+| --- | --- |
+| `GET /partners?q=&sort=id\|name,…` | `q` khớp một phần tên |
+| `GET /partners/{id}` | 404 `PARTNER_NOT_FOUND` |
+| `POST /partners`, `PUT /partners/{id}` | Body `name, contact, taxCode` (duy nhất), `address`; PUT cần `If-Match` |
+| `GET /partners/{id}/rooms` | Phòng đã liên kết (cột như danh sách phòng) |
+| `PUT /partners/{id}/rooms/{roomId}` | Liên kết; 409 nếu đã liên kết |
+| `DELETE /partners/{id}/rooms/{roomId}` | Bỏ liên kết; 404 `PARTNER_ROOM_NOT_LINKED` |
+
+### Đã bỏ
+
+Các quy tắc phân quyền cho đường dẫn cũ không có controller (`/api/rooms` ghi, `/api/bookings`, `/api/admin/**`) đã được gỡ; dùng các endpoint `/api/v1` ở trên.

@@ -69,28 +69,11 @@ public class SecurityConfig {
                         "/api/v1/room-types/*",
                         "/api/v1/destinations")
                     .permitAll()
-                    .requestMatchers(HttpMethod.GET, "/api/rooms", "/api/rooms/*")
-                    .permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/v1/payments/bank-transfers/webhook")
                     .permitAll()
-                    .requestMatchers("/api/admin/**")
+                    // Administration: hotels, room types, rooms, accounts, partners.
+                    .requestMatchers("/api/v1/admin/**")
                     .hasRole("ADMIN")
-                    .requestMatchers(HttpMethod.POST, "/api/rooms")
-                    .hasRole("ADMIN")
-                    .requestMatchers(HttpMethod.PATCH, "/api/rooms/*")
-                    .hasRole("ADMIN")
-                    .requestMatchers(HttpMethod.DELETE, "/api/rooms/*")
-                    .hasRole("ADMIN")
-                    .requestMatchers(HttpMethod.GET, "/api/bookings")
-                    .hasAnyRole("ADMIN", "RECEPTIONIST")
-                    .requestMatchers(HttpMethod.POST, "/api/bookings")
-                    .hasRole("CUSTOMER")
-                    .requestMatchers(
-                        HttpMethod.POST,
-                        "/api/bookings/*/confirm",
-                        "/api/bookings/*/check-in",
-                        "/api/bookings/*/check-out")
-                    .hasAnyRole("ADMIN", "RECEPTIONIST")
                     // Booking v1: services check ownership; GET /{id} and cancel need a login.
                     .requestMatchers(HttpMethod.POST, "/api/v1/bookings")
                     .hasRole("CUSTOMER")
