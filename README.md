@@ -40,6 +40,22 @@ Nếu dùng database riêng: tạo database/user trước, sửa DB_URL/DB_USERN
 
 Trên Linux/macOS: export các biến DB_URL, DB_USERNAME, DB_PASSWORD (và các tùy chọn cần thiết), chạy `docker compose up -d --wait postgres` nếu dùng Compose, rồi `bash ./mvnw spring-boot:run`. Các lệnh Maven bên dưới dùng `bash ./mvnw` thay `./mvnw.cmd`.
 
+## Dữ liệu test (chỉ database local)
+
+Sau khi backend đã chạy một lần (Flyway lên V17):
+
+```powershell
+$env:PGCLIENTENCODING = 'UTF8'
+& 'C:\Program Files\PostgreSQL\18\bin\psql.exe' -h localhost -p 5432 -U postgres -d booking -v ON_ERROR_STOP=1 -f scripts/dev/seed-test-data.sql
+```
+
+Đổi `booking` theo tên database trong `DB_URL` của `.env`. `PGCLIENTENCODING=UTF8` bắt buộc trên Windows để tiếng Việt không lỗi mã hóa.
+
+- Nạp 30 khách sạn ở 15 thành phố, khoảng 400 phòng, khoảng 5.000 đơn đủ mọi trạng thái, thanh toán, hoàn tiền, 15 đối tác và 66 tài khoản (ADMIN, lễ tân, khách hàng). Mật khẩu và danh sách tài khoản ghi ở đầu file.
+- Chạy lại an toàn; xóa bằng `scripts/dev/remove-seed-test-data.sql` (xóa cả đơn bạn tự tạo trên dữ liệu test).
+- Không tạo email trong hàng đợi. Một số đơn chờ thanh toán chỉ giữ phòng 2 giờ sau khi nạp.
+- `scripts/dev/seed-catalog.sql` là bộ nhỏ cũ (4 khách sạn "[THỬ]"), dùng độc lập.
+
 ## Endpoint
 
 Chi tiết request/response ở [docs/API-CONTRACT.md](docs/API-CONTRACT.md). Mọi response dùng envelope `{ success, message, data, status }`; danh sách phân trang server.
