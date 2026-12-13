@@ -105,7 +105,7 @@ public class BookingRepository {
 
   /** Filters are optional; {@code q} matches the booking code or the guest email exactly. */
   public PageResponse<BookingRow> list(
-      PageQuery p, Long customer, String status, Long hotel, String q) {
+      PageQuery p, Long customer, String status, Long hotel, String q, Collection<Long> hotels) {
     StringBuilder where = new StringBuilder(" where 1=1");
     List<Object> args = new ArrayList<>();
     if (customer != null) {
@@ -120,6 +120,7 @@ public class BookingRepository {
       where.append(" and b.hotel_id=?");
       args.add(hotel);
     }
+    where.append(StaffHotelRepository.inClause("b.hotel_id", hotels, args));
     if (q != null) {
       where.append(" and (upper(b.booking_code)=upper(?) or lower(b.customer_email)=lower(?))");
       args.add(q);

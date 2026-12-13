@@ -26,6 +26,7 @@ public class PaymentDeskService {
   private final UserService users;
   private final UserRepository userRows;
   private final Notifier notifier;
+  private final StaffAccess access;
 
   public PaymentDeskService(
       PaymentRepository payments,
@@ -33,30 +34,32 @@ public class PaymentDeskService {
       PaymentService paymentService,
       UserService users,
       UserRepository userRows,
-      Notifier notifier) {
+      Notifier notifier,
+      StaffAccess access) {
     this.payments = payments;
     this.bookings = bookings;
     this.paymentService = paymentService;
     this.users = users;
     this.userRows = userRows;
     this.notifier = notifier;
+    this.access = access;
   }
 
   public record Settled(String result, PaymentService.PaymentView payment) {}
 
   public PageResponse<PaymentRepository.DeskPayment> payments(
       PageQuery p, String status, boolean review, String q) {
-    staff();
+    var scope = access.require();
     if (status != null && !PAYMENT_STATUSES.contains(status))
       throw BusinessException.invalid("Trạng thái thanh toán không hợp lệ");
-    return payments.desk(p, status, review, query(q));
+    return payments.desk(p, status, review, query(q), scope.hotels());
   }
 
   public PageResponse<PaymentRepository.DeskRefund> refunds(PageQuery p, String status) {
-    staff();
+    var scope = access.require();
     if (status != null && !REFUND_STATUSES.contains(status))
       throw BusinessException.invalid("Trạng thái hoàn tiền không hợp lệ");
-    return payments.refundDesk(p, status);
+    return payments.refundDesk(p, status, scope.hotels());
   }
 
   /**
@@ -120,14 +123,6 @@ public class PaymentDeskService {
     if (q == null || q.isBlank()) return null;
     if (q.length() > 320) throw BusinessException.invalid("Từ khóa quá dài");
     return q.strip();
-  }
-
-  private UserRepository.UserRow staff() {
-    var actor = users.current();
-    var roles = userRows.roles(actor.id());
-    if (!roles.contains("ADMIN") && !roles.contains("RECEPTIONIST"))
-      throw new BusinessException(403, "ACCESS_DENIED", "Không có quyền thực hiện");
-    return actor;
   }
 
   private UserRepository.UserRow admin() {

@@ -86,6 +86,9 @@ class BookingStaffApiTests {
       db.update("update app_users set role=? where id=?", role, id);
       db.update("delete from user_roles where user_id=?", id);
       db.update("insert into user_roles(user_id,role_id) select ?,id from roles where name=?", id, role);
+      // Receptionists work for assigned hotels only: assign every hotel of this test database.
+      if (role.equals("RECEPTIONIST"))
+        db.update("insert into staff_hotels(user_id,hotel_id) select ?,id from hotels", id);
     }
     return (MockHttpSession)
         json(post("/api/v1/auth/login"), null, "{\"email\":\"" + email + "\",\"password\":\"password-1\"}")
@@ -153,14 +156,14 @@ class BookingStaffApiTests {
     mvc.perform(get("/api/v1/bookings").param("q", code.toLowerCase()).session(admin))
         .andExpect(jsonPath("$.data.totalItems").value(1));
     mvc.perform(get("/api/v1/bookings/{id}", id).session(reception))
-        .andExpect(jsonPath("$.data.actions").value(org.hamcrest.Matchers.contains("CONFIRM", "CANCEL")));
+        .andExpect(jsonPath("$.data.actions").value(org.hamcrest.Matchers.contains("CONFIRM", "CANCEL", "MOVE_ROOM")));
 
     // Not confirmed yet: no check-in.
     act(id, "check-in", reception).andExpect(status().isConflict());
     act(id, "confirm", reception)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.booking.status").value("CONFIRMED"))
-        .andExpect(jsonPath("$.data.actions").value(org.hamcrest.Matchers.contains("CHECK_IN", "CANCEL")));
+        .andExpect(jsonPath("$.data.actions").value(org.hamcrest.Matchers.contains("CHECK_IN", "CANCEL", "MOVE_ROOM")));
     assertThat(db.queryForObject(
             "select count(*) from room_inventory i join booking_rooms br on br.id=i.booking_room_id"
                 + " where br.booking_id=? and i.state='BOOKED'", Long.class, id))
@@ -191,7 +194,7 @@ class BookingStaffApiTests {
         .andExpect(status().isConflict())
         .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("Chưa tới ngày")));
     mvc.perform(get("/api/v1/bookings/{id}", id).session(reception))
-        .andExpect(jsonPath("$.data.actions").value(org.hamcrest.Matchers.contains("CANCEL")));
+        .andExpect(jsonPath("$.data.actions").value(org.hamcrest.Matchers.contains("CANCEL", "MOVE_ROOM")));
   }
 
   @Test

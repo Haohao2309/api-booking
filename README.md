@@ -55,6 +55,8 @@ Chi tiết request/response ở [docs/API-CONTRACT.md](docs/API-CONTRACT.md). M�
 | Thanh toán | POST /api/v1/bookings/{id}/payments; GET /api/v1/payments/{id}; POST /api/v1/payments/bank-transfers/webhook | CUSTOMER / webhook có khóa (mục 13) |
 | Đối soát | GET /api/v1/payments, /api/v1/refunds; POST /payments/{id}/confirm, /payments/{id}/refund, /refunds/{id}/complete | Xem: ADMIN, RECEPTIONIST; ghi: ADMIN (mục 14) |
 | Quản trị | /api/v1/admin/hotels, room-types, rooms, users, partners | ADMIN (mục 15) |
+| Vận hành | GET /api/v1/staff/hotels; GET/PUT /api/v1/housekeeping/rooms; GET/POST /api/v1/bookings/{id}/rooms/{roomId}/options, move | ADMIN, RECEPTIONIST theo khách sạn được phân công (mục 16) |
+| Catalog phụ | /api/v1/admin/services, suggestions, amenities, room-types/{id}/amenities, rooms/{id}/images, users/{id}/hotels | ADMIN (mục 16) |
 
 Frontend gọi GET /api/auth/csrf với credentials trước mỗi mutation, giữ cookie phiên và gửi token JSON trong X-CSRF-TOKEN. Token gắn với session, không dùng được với session khác. Giữ Spring Security XOR/BREACH handling mặc định; không dùng XSRF-TOKEN cookie đọc bằng JavaScript. CSRF token không phải access token.
 
@@ -64,7 +66,7 @@ CORS chỉ cho các origin trong FRONTEND_ORIGINS, phân cách dấu phẩy. M�
 
 - Công khai: health, CSRF, catalog (GET), đăng ký/đăng nhập/quên mật khẩu (vẫn cần CSRF), webhook ngân hàng (khóa riêng, không CSRF).
 - CUSTOMER: đặt phòng, đơn của tôi, tạo yêu cầu thanh toán.
-- ADMIN/RECEPTIONIST: danh sách mọi đơn, xác nhận/nhận/trả phòng, hủy có lý do, xem đối soát.
+- ADMIN/RECEPTIONIST: danh sách đơn, xác nhận/nhận/trả phòng, hủy có lý do, đổi phòng, buồng phòng, xem đối soát. Lễ tân chỉ trong khách sạn được phân công.
 - ADMIN: ghi nhận tiền, hoàn tiền và toàn bộ /api/v1/admin/**.
 - Các request còn lại yêu cầu đăng nhập.
 

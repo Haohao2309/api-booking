@@ -259,14 +259,20 @@ public class PaymentRepository {
    * opened yet). {@code q} matches the payment reference, booking code or guest email exactly.
    */
   public com.example.api_booking.common.api.PageResponse<DeskPayment> desk(
-      com.example.api_booking.common.api.PageQuery p, String status, boolean review, String q) {
+      com.example.api_booking.common.api.PageQuery p,
+      String status,
+      boolean review,
+      String q,
+      Collection<Long> hotels) {
     StringBuilder where = new StringBuilder(" where 1=1");
     List<Object> args = new ArrayList<>();
     if (status != null) {
       where.append(" and p.status=?");
       args.add(status);
     }
-    if (review) where.append(" and p.review_reason is not null and r.id is null");
+    if (review)
+      where.append(" and p.review_reason is not null and not exists(select 1 from refunds r where r.payment_id=p.id)");
+    where.append(StaffHotelRepository.inClause("b.hotel_id", hotels, args));
     if (q != null) {
       where.append(
           " and (upper(p.merchant_reference)=upper(?) or upper(b.booking_code)=upper(?) or"
@@ -277,14 +283,15 @@ public class PaymentRepository {
     }
     String from =
         " from payments p join bookings b on b.id=p.booking_id left join hotels h on"
-            + " h.id=b.hotel_id left join refunds r on r.payment_id=p.id";
+            + " h.id=b.hotel_id";
     long count = db.queryForObject("select count(*)" + from + where, Long.class, args.toArray());
     args.add(p.size());
     args.add(p.offset());
     return com.example.api_booking.common.api.PageResponse.of(
         db.query(
             "select p.*, b.booking_code, b.status booking_status, b.customer_email, h.name"
-                + " hotel_name, r.status refund_status"
+                + " hotel_name, (select r.status from refunds r where r.payment_id=p.id order by r.id desc"
+                + " limit 1) refund_status"
                 + from
                 + where
                 + " order by p."
@@ -314,9 +321,15 @@ public class PaymentRepository {
       Instant refundedAt) {}
 
   public com.example.api_booking.common.api.PageResponse<DeskRefund> refundDesk(
-      com.example.api_booking.common.api.PageQuery p, String status) {
-    String where = status == null ? "" : " where r.status=?";
-    Object[] filter = status == null ? new Object[0] : new Object[] {status};
+      com.example.api_booking.common.api.PageQuery p, String status, Collection<Long> hotels) {
+    List<Object> filterArgs = new ArrayList<>();
+    String where = " where 1=1";
+    if (status != null) {
+      where += " and r.status=?";
+      filterArgs.add(status);
+    }
+    where += StaffHotelRepository.inClause("b.hotel_id", hotels, filterArgs);
+    Object[] filter = filterArgs.toArray();
     String from =
         " from refunds r join payments p on p.id=r.payment_id join bookings b on b.id=p.booking_id"
             + " left join hotels h on h.id=b.hotel_id";

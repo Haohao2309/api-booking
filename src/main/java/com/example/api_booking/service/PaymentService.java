@@ -42,6 +42,7 @@ public class PaymentService {
   private final UserRepository userRows;
   private final BankTransferSettings bank;
   private final Notifier notifier;
+  private final StaffAccess access;
 
   public PaymentService(
       PaymentRepository payments,
@@ -50,7 +51,8 @@ public class PaymentService {
       UserService users,
       UserRepository userRows,
       BankTransferSettings bank,
-      Notifier notifier) {
+      Notifier notifier,
+      StaffAccess access) {
     this.payments = payments;
     this.bookings = bookings;
     this.inventory = inventory;
@@ -58,6 +60,7 @@ public class PaymentService {
     this.userRows = userRows;
     this.bank = bank;
     this.notifier = notifier;
+    this.access = access;
   }
 
   public record Transfer(
@@ -137,12 +140,10 @@ public class PaymentService {
   /** Owner or staff; anyone else gets 404. */
   public PaymentView get(long id) {
     var actor = users.current();
-    boolean staff = isStaff(actor.id());
     var p = payments.find(id, false).orElseThrow(PaymentRepository::missing);
-    var b =
-        bookings.find(p.bookingId(), false)
-            .filter(x -> staff || x.customerId() == actor.id())
-            .orElseThrow(PaymentRepository::missing);
+    var b = bookings.find(p.bookingId(), false).orElseThrow(PaymentRepository::missing);
+    boolean staff = access.scope(actor).map(sc -> sc.covers(b.hotelId())).orElse(false);
+    if (!staff && b.customerId() != actor.id()) throw PaymentRepository.missing();
     return view(p, b);
   }
 
@@ -224,11 +225,6 @@ public class PaymentService {
     if (content == null) return Optional.empty();
     var m = REFERENCE.matcher(content.toUpperCase(java.util.Locale.ROOT).replace(" ", ""));
     return m.find() ? Optional.of(m.group()) : Optional.empty();
-  }
-
-  boolean isStaff(long user) {
-    var roles = userRows.roles(user);
-    return roles.contains("ADMIN") || roles.contains("RECEPTIONIST");
   }
 
   private static String reference() {

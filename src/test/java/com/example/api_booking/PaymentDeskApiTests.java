@@ -92,6 +92,9 @@ class PaymentDeskApiTests {
       db.update("update app_users set role=? where id=?", role, id);
       db.update("delete from user_roles where user_id=?", id);
       db.update("insert into user_roles(user_id,role_id) select ?,id from roles where name=?", id, role);
+      // Receptionists work for assigned hotels only: assign every hotel of this test database.
+      if (role.equals("RECEPTIONIST"))
+        db.update("insert into staff_hotels(user_id,hotel_id) select ?,id from hotels", id);
     }
     return (MockHttpSession)
         json(post("/api/v1/auth/login"), null, "{\"email\":\"" + email + "\",\"password\":\"password-1\"}")

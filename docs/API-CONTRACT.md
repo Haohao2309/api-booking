@@ -518,3 +518,42 @@ Không tự đổi vai trò/khóa chính mình (409). Luôn còn ít nhất mộ
 ### Đã bỏ
 
 Các quy tắc phân quyền cho đường dẫn cũ không có controller (`/api/rooms` ghi, `/api/bookings`, `/api/admin/**`) đã được gỡ; dùng các endpoint `/api/v1` ở trên.
+
+## 16. Vận hành khách sạn — phân công, buồng phòng, phân phòng, catalog phụ (14/12/2026)
+
+### Phân công lễ tân theo khách sạn
+
+- `ADMIN` làm việc trên mọi khách sạn. `RECEPTIONIST` chỉ thấy và thao tác đơn, thanh toán, hoàn tiền, buồng phòng của khách sạn được phân công. Bản ghi của khách sạn khác trả 404 như không tồn tại.
+- Migration V19 phân công mọi lễ tân đang có vào mọi khách sạn đang có (giữ hành vi cũ). Lễ tân mới hoặc khách sạn mới cần ADMIN phân công.
+- `GET /api/v1/staff/hotels` (ADMIN, RECEPTIONIST): khách sạn của người đang đăng nhập (`id, name, city`), dùng cho ô lọc.
+- `GET /api/v1/admin/users/{id}/hotels`, `PUT /api/v1/admin/users/{id}/hotels` body `{ "ids": [1, 2] }` (ADMIN): thay toàn bộ danh sách. Chỉ cho tài khoản `RECEPTIONIST` (409 nếu khác); khách sạn không tồn tại → 400.
+
+### Buồng phòng
+
+Mỗi phòng có `housekeeping_status`: `CLEAN` (sẵn sàng), `DIRTY` (cần dọn), `CLEANING`. Trả phòng đặt các phòng của đơn thành `DIRTY`. Nhận phòng cần mọi phòng khách ngủ đêm nay ở trạng thái `CLEAN`, nếu không trả 409 `ROOM_NOT_READY`. Trạng thái buồng phòng không ảnh hưởng việc bán phòng (việc đó do khóa phòng của ADMIN).
+
+- `GET /api/v1/housekeeping/rooms?hotelId=&status=&q=&page=&size=` (ADMIN, RECEPTIONIST; mặc định 50/trang): `id, code, name, floorNumber, roomTypeName, hotelId, hotelName, locked, status, note, updatedAt, occupiedBy` (mã đơn đang ở đêm nay), `arrivingBooking` (đơn đã xác nhận nhận phòng hôm nay), `departingBooking` (đơn đang ở, trả phòng hôm nay). "Hôm nay" theo giờ Việt Nam.
+- `PUT /api/v1/housekeeping/rooms/{id}` body `{ "status": "CLEAN|DIRTY|CLEANING", "note": "…" }` (≤ 255).
+
+### Phân phòng (đổi phòng cho khách)
+
+- Trong chi tiết đơn, mỗi dòng `rooms[]` có thêm `roomId`, `roomCode`, `housekeeping`. `actions` của nhân viên có `MOVE_ROOM` khi đơn `PENDING`/`CONFIRMED`/`CHECKED_IN` và còn đêm phía trước.
+- `GET /api/v1/bookings/{id}/rooms/{roomId}/options`: phòng cùng loại, không khóa, trống cho các đêm còn lại (phòng sạch xếp trước).
+- `POST /api/v1/bookings/{id}/rooms/{roomId}/move` body `{ "toRoomId": 12 }`: chuyển các đêm còn lại (toàn bộ nếu chưa tới ngày nhận) sang phòng mới. Giá không đổi. Phòng khách đã ngủ trở thành `DIRTY`. 400 nếu khác loại phòng; 409 `ROOM_NOT_AVAILABLE` nếu phòng mới không trống. Khóa các phòng theo thứ tự id như khi đặt phòng.
+
+### Catalog phụ (ADMIN)
+
+| Endpoint | Ghi chú |
+| --- | --- |
+| `GET /api/v1/admin/services?hotelId=&active=`, `POST`, `PUT /{id}` | `hotelId, name (≤120), description, unitPrice (₫, số nguyên ≥ 0), unit (≤30), imageUrl (https), active`. Không đổi khách sạn. Đơn cũ giữ tên và giá dịch vụ lúc đặt. |
+| `GET /api/v1/admin/suggestions?hotelId=&active=`, `POST`, `PUT /{id}` | `hotelId, name (≤150), category (≤50), description, address, latitude/longitude (cùng có hoặc cùng bỏ), imageUrl (https), active` |
+| `GET /api/v1/admin/amenities`, `POST`, `PUT /{id}` | `name (≤100, duy nhất), icon, active`; dữ liệu có `roomTypes` (số loại phòng đang dùng) |
+| `GET`, `PUT /api/v1/admin/room-types/{id}/amenities` | Body `{ "ids": [...] }` thay toàn bộ (≤ 50) |
+| `GET`, `PUT /api/v1/admin/rooms/{id}/images` | Body `{ "urls": [...] }`, tối đa 10 đường dẫn `https://`; ảnh đầu của phòng đầu tiên làm ảnh đại diện trong catalog |
+
+Mục `active=false` biến mất khỏi catalog công khai. Mọi thao tác ghi `audit_events`.
+
+### Migration
+
+- `V18` (Java): bỏ ràng buộc unique không tên trên `refunds.payment_id` (một khoản có thể hoàn nhiều lần khi đổi ngày rồi hủy), thêm index.
+- `V19` (SQL): bảng `staff_hotels`; cột buồng phòng trên `rooms`; `notifications.read_at`; hình thức thanh toán `BALANCE`; mẫu email `BOOKING_CREATED`, `BOOKING_CHANGED` (dùng ở mục 17).

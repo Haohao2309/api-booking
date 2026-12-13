@@ -91,5 +91,17 @@ public class BookingController {
     return ApiResponse.success("Đã trả phòng", bookings.checkOut(id), 200);
   }
 
+  @GetMapping("/{id}/rooms/{roomId}/options")
+  public Object roomOptions(@PathVariable long id, @PathVariable long roomId) {
+    return ApiResponse.ok(bookings.roomOptions(id, roomId));
+  }
+
+  public record MoveRequest(@jakarta.validation.constraints.NotNull Long toRoomId) {}
+
+  @PostMapping("/{id}/rooms/{roomId}/move")
+  public Object moveRoom(@PathVariable long id, @PathVariable long roomId, @Valid @RequestBody MoveRequest body) {
+    return ApiResponse.success("Đã đổi phòng", bookings.moveRoom(id, roomId, body.toRoomId()), 200);
+  }
+
   public record CancelRequest(@Size(max = 500) String reason) {}
 }
