@@ -65,10 +65,11 @@ public class PaymentRepository {
         .findFirst();
   }
 
-  public Optional<Payment> byReference(String reference) {
+  public Optional<Payment> byReference(String provider, String reference) {
     return db.query(
-            "select * from payments where provider='VIETQR' and merchant_reference=?",
+            "select * from payments where provider=? and merchant_reference=?",
             MAPPER,
+            provider,
             reference)
         .stream()
         .findFirst();
@@ -85,12 +86,19 @@ public class PaymentRepository {
   }
 
   public long create(
-      long booking, String option, BigDecimal amount, String reference, String key, Instant expires) {
+      long booking,
+      String provider,
+      String option,
+      BigDecimal amount,
+      String reference,
+      String key,
+      Instant expires) {
     return InsertSupport.insert(
         db,
         "insert into payments(booking_id,provider,merchant_reference,amount,currency,request_key,"
-            + "payment_option,expires_at) values(?,'VIETQR',?,?,'VND',?,?,?)",
+            + "payment_option,expires_at) values(?,?,?,?,'VND',?,?,?)",
         booking,
+        provider,
         reference,
         amount,
         key,
@@ -126,6 +134,15 @@ public class PaymentRepository {
         received,
         transaction,
         id);
+  }
+
+  /** The gateway reported the payment failed or was cancelled; the customer may start another. */
+  public boolean failed(long id) {
+    return db.update(
+            "update payments set status='FAILED',review_reason=null,updated_at=current_timestamp"
+                + " where id=? and status='PENDING'",
+            id)
+        == 1;
   }
 
   /** Open requests of a booking stop being payable (booking cancelled or expired). */

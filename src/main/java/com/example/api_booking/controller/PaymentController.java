@@ -4,6 +4,7 @@ import com.example.api_booking.common.api.ApiResponse;
 import com.example.api_booking.common.exception.BusinessException;
 import com.example.api_booking.service.BankTransferSettings;
 import com.example.api_booking.service.PaymentService;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import java.math.BigDecimal;
@@ -21,15 +22,19 @@ public class PaymentController {
     this.bank = bank;
   }
 
-  public record StartRequest(@NotBlank String option) {}
+  public record StartRequest(@NotBlank String option, String method) {}
 
-  /** Customer opens a VietQR payment request for their booking (FULL or DEPOSIT). */
+  /**
+   * Customer opens a payment request for their booking: FULL, DEPOSIT or BALANCE, by VIETQR
+   * (default) or VNPAY. A VNPAY request returns {@code payUrl}, the signed VNPAY page to open.
+   */
   @PostMapping("/api/v1/bookings/{id}/payments")
   public ResponseEntity<?> start(
       @PathVariable long id,
       @RequestHeader(value = "Idempotency-Key", required = false) String key,
-      @Valid @RequestBody StartRequest body) {
-    var result = payments.start(id, body.option(), key);
+      @Valid @RequestBody StartRequest body,
+      HttpServletRequest request) {
+    var result = payments.start(id, body.option(), body.method(), key, request.getRemoteAddr());
     var response =
         result.created()
             ? ApiResponse.success("Đã tạo yêu cầu thanh toán", result.payment(), 201)
@@ -86,5 +91,35 @@ public class PaymentController {
       else result = "UNKNOWN_REFERENCE";
     }
     return ResponseEntity.ok(ApiResponse.success("Đã nhận", Map.of("result", result), 200));
+  }
+
+  /**
+   * VNPAY IPN: server-to-server result. Public, signed by VNPAY; answers in VNPAY's own format
+   * {@code {RspCode, Message}}, not the API envelope.
+   */
+  @GetMapping("/api/v1/payments/vnpay/ipn")
+  public Map<String, String> vnpayIpn(@RequestParam Map<String, String> fields) {
+    try {
+      var r = payments.vnpay(fields);
+      return Map.of("RspCode", r.rspCode(), "Message", r.message());
+    } catch (RuntimeException e) {
+      return Map.of("RspCode", "99", "Message", "Unknown error");
+    }
+  }
+
+  /**
+   * The customer's browser comes back from VNPAY with the signed result in the query string; the
+   * return page forwards it here. Same rules as the IPN, so whichever arrives first records it.
+   */
+  @GetMapping("/api/v1/payments/vnpay/return")
+  public Object vnpayReturn(@RequestParam Map<String, String> fields) {
+    var r = payments.vnpay(fields);
+    if ("INVALID_SIGNATURE".equals(r.outcome()))
+      throw new BusinessException(400, "INVALID_SIGNATURE", "Kết quả thanh toán không hợp lệ");
+    var data = new java.util.LinkedHashMap<String, Object>();
+    data.put("result", r.outcome());
+    data.put("bookingId", r.bookingId());
+    data.put("responseCode", fields.get("vnp_ResponseCode"));
+    return ApiResponse.ok(data);
   }
 }

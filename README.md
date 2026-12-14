@@ -53,6 +53,7 @@ Chi tiết request/response ở [docs/API-CONTRACT.md](docs/API-CONTRACT.md). M�
 | Đặt phòng | POST /api/v1/bookings; GET /bookings/me, /bookings/{id}; POST /bookings/{id}/cancel | CUSTOMER, chủ đơn (mục 11) |
 | Quầy lễ tân | GET /api/v1/bookings; POST /bookings/{id}/confirm, check-in, check-out | ADMIN, RECEPTIONIST (mục 12) |
 | Thanh toán | POST /api/v1/bookings/{id}/payments; GET /api/v1/payments/{id}; POST /api/v1/payments/bank-transfers/webhook | CUSTOMER / webhook có khóa (mục 13) |
+| Cổng VNPAY | POST /api/v1/bookings/{id}/payments với `method: VNPAY`; GET /api/v1/payments/vnpay/ipn; GET /api/v1/payments/vnpay/return | CUSTOMER / public có chữ ký VNPAY (mục 18) |
 | Đối soát | GET /api/v1/payments, /api/v1/refunds; POST /payments/{id}/confirm, /payments/{id}/refund, /refunds/{id}/complete | Xem: ADMIN, RECEPTIONIST; ghi: ADMIN (mục 14) |
 | Quản trị | /api/v1/admin/hotels, room-types, rooms, users, partners | ADMIN (mục 15) |
 | Vận hành | GET /api/v1/staff/hotels; GET/PUT /api/v1/housekeeping/rooms; GET/POST /api/v1/bookings/{id}/rooms/{roomId}/options, move | ADMIN, RECEPTIONIST theo khách sạn được phân công (mục 16) |

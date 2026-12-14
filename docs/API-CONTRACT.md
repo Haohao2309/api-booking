@@ -604,3 +604,38 @@ Cùng nội dung với email (mục 13), kể cả khi mail tắt. Loại thêm:
 ### Phiếu xác nhận
 
 Dữ liệu đơn (mục 11) có thêm `hotel: { name, address, phone, email }`. Phiếu xác nhận/biên nhận (không phải hóa đơn VAT) do giao diện dựng từ dữ liệu đơn và in/lưu PDF bằng trình duyệt.
+
+## 18. Thanh toán qua cổng VNPAY (15/12/2026)
+
+Giao thức VNPAY 2.1.0 (HMAC-SHA512). Bật bằng `VNPAY_ENABLED=true` cùng `VNPAY_TMN_CODE`, `VNPAY_HASH_SECRET`, `VNPAY_RETURN_URL` (mặc định URL sandbox). Thẻ ATM/Visa/Master/QR đều chọn trên trang VNPAY.
+
+### Tạo yêu cầu — `POST /api/v1/bookings/{id}/payments` (CUSTOMER)
+
+Body thêm `method`: `VIETQR` (mặc định, như mục 13) hoặc `VNPAY`. Cùng quy tắc `option`, `Idempotency-Key`, giới hạn 5 yêu cầu.
+
+Với `VNPAY`, `data` thêm `method: "VNPAY"`, `payUrl` (trang VNPAY đã ký; giao diện chuyển trình duyệt sang đó), `transfer: null`. Link hết hạn sau 15 phút hoặc khi hết giữ phòng (lấy mốc sớm hơn); gửi lại cùng `Idempotency-Key` nhận link mới cho cùng mã `vnp_TxnRef`. Chưa cấu hình → 503 `PAYMENT_UNAVAILABLE`.
+
+Mỗi dòng `payment.payments[]` có thêm `method` (`VIETQR`/`VNPAY`). `GET /api/v1/bookings/{id}` → `payment.paymentMethods`: các phương thức đang bật, VNPAY trước (`["VNPAY","VIETQR"]`). `onlinePaymentAvailable` = có ít nhất một phương thức.
+
+### Kết quả — `GET /api/v1/payments/vnpay/ipn` (public, VNPAY gọi)
+
+Kiểm tra chữ ký, mã TMN, mã đơn (`vnp_TxnRef`), số tiền. Trả đúng định dạng VNPAY, không bọc envelope:
+
+| RspCode | Khi nào |
+| --- | --- |
+| `00` | Đã ghi nhận (thành công → ghi tiền như webhook mục 13; thất bại/khách hủy → yêu cầu `FAILED`) |
+| `01` | Không tìm thấy yêu cầu VNPAY |
+| `02` | Yêu cầu đã xử lý trước đó |
+| `04` | Sai số tiền |
+| `97` | Sai chữ ký |
+| `99` | Lỗi khác |
+
+Thành công khi `vnp_ResponseCode=00` và `vnp_TransactionStatus=00`. Tiền về muộn (hết giữ phòng, phòng đã bán) vẫn ghi `LATE_PAYMENT` để hoàn như VietQR.
+
+### Trang quay về — `GET /api/v1/payments/vnpay/return` (public)
+
+Trang `/payments/vnpay/return` của giao diện chuyển nguyên query string VNPAY sang đây. Cùng quy tắc với IPN (cả hai đều có chữ ký VNPAY, cái nào tới trước thì ghi nhận; máy chạy local không nhận được IPN vẫn xác nhận được đơn). Trả `{ result, bookingId, responseCode }`, `result` là `APPLIED`, `ALREADY_PAID`, `LATE_PAYMENT`, `OVERPAID`, `FAILED`, `AMOUNT_MISMATCH`, `UNKNOWN_REFERENCE`. Sai chữ ký → 400 `INVALID_SIGNATURE`.
+
+### Hoàn tiền
+
+Như VietQR: lễ tân/ADMIN hoàn trên cổng quản trị VNPAY (merchantv2) rồi bấm hoàn tất ở trang đối soát. Chưa gọi API hoàn tiền của VNPAY.

@@ -19,15 +19,19 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * VietQR bank transfers. The customer opens a payment request for the whole stay or a 30% deposit
- * while the room hold lasts; money is recorded only from the bank webhook (or by an ADMIN by hand),
- * never from the browser. A verified payment confirms the booking.
+ * Online payment by VietQR bank transfer or the VNPAY gateway. The customer opens a payment
+ * request for the whole stay or a 30% deposit while the room hold lasts (or the balance of a
+ * confirmed stay); money is recorded only from the bank webhook, a VNPAY-signed result, or an
+ * ADMIN by hand, never from what the browser says. A verified payment confirms the booking.
  */
 @Service
 public class PaymentService {
   static final BigDecimal DEPOSIT_RATE = new BigDecimal("0.30");
   static final int MAX_REQUESTS = 5;
   static final Set<String> OPTIONS = Set.of("FULL", "DEPOSIT", "BALANCE");
+  static final Set<String> METHODS = Set.of("VIETQR", "VNPAY");
+  /** How long the VNPAY page accepts the payment when no room hold limits it. */
+  static final long VNPAY_MINUTES = 15;
   private static final Pattern KEY = Pattern.compile("[A-Za-z0-9_-]{8,100}");
   /** Transfer content: banks keep letters and digits, so the reference has nothing else. */
   static final Pattern REFERENCE = Pattern.compile("WBOTT[A-Z0-9]{8}");
@@ -41,6 +45,7 @@ public class PaymentService {
   private final UserService users;
   private final UserRepository userRows;
   private final BankTransferSettings bank;
+  private final VnpaySettings vnpay;
   private final Notifier notifier;
   private final StaffAccess access;
 
@@ -51,6 +56,7 @@ public class PaymentService {
       UserService users,
       UserRepository userRows,
       BankTransferSettings bank,
+      VnpaySettings vnpay,
       Notifier notifier,
       StaffAccess access) {
     this.payments = payments;
@@ -59,6 +65,7 @@ public class PaymentService {
     this.users = users;
     this.userRows = userRows;
     this.bank = bank;
+    this.vnpay = vnpay;
     this.notifier = notifier;
     this.access = access;
   }
@@ -85,7 +92,9 @@ public class PaymentService {
       Instant expiresAt,
       Instant paidAt,
       Instant createdAt,
-      Transfer transfer) {}
+      String method,
+      Transfer transfer,
+      String payUrl) {}
 
   public record Started(PaymentView payment, boolean created) {}
 
@@ -102,21 +111,28 @@ public class PaymentService {
   }
 
   @Transactional
-  public Started start(long bookingId, String option, String key) {
+  public Started start(long bookingId, String option, String method, String key, String clientIp) {
     var customer = users.require("CUSTOMER");
     if (key == null || !KEY.matcher(key).matches())
       throw BusinessException.invalid("Idempotency-Key phải có 8–100 ký tự chữ, số, - hoặc _");
     if (option == null || !OPTIONS.contains(option))
       throw BusinessException.invalid("Hình thức thanh toán phải là FULL, DEPOSIT hoặc BALANCE");
+    String provider = method == null || method.isBlank() ? "VIETQR" : method;
+    if (!METHODS.contains(provider))
+      throw BusinessException.invalid("Phương thức thanh toán phải là VIETQR hoặc VNPAY");
     var b =
         bookings.find(bookingId, true)
             .filter(x -> x.customerId() == customer.id())
             .orElseThrow(BookingService::missing);
     var previous = payments.byKey(b.id(), key);
-    if (previous.isPresent()) return new Started(view(previous.get(), b), false);
-    if (!bank.ready())
+    if (previous.isPresent())
+      return new Started(started(previous.get(), b, clientIp), false);
+    if ("VIETQR".equals(provider) ? !bank.ready() : !vnpay.ready())
       throw new BusinessException(
-          503, "PAYMENT_UNAVAILABLE", "Thanh toán chuyển khoản chưa được cấu hình, vui lòng thử lại sau");
+          503,
+          "PAYMENT_UNAVAILABLE",
+          ("VIETQR".equals(provider) ? "Thanh toán chuyển khoản" : "Cổng VNPAY")
+              + " chưa được cấu hình, vui lòng thử lại sau");
     BigDecimal net = payments.netPaid(b.id());
     BigDecimal amount;
     Instant expires;
@@ -142,12 +158,80 @@ public class PaymentService {
       throw BusinessException.conflict("Đã tạo quá nhiều yêu cầu thanh toán cho đơn này");
     long id;
     try {
-      id = payments.create(b.id(), option, amount, reference(), key, expires);
+      id = payments.create(b.id(), provider, option, amount, reference(), key, expires);
     } catch (DuplicateKeyException e) {
       throw BusinessException.conflict("Yêu cầu thanh toán đang được xử lý, vui lòng tải lại");
     }
     userRows.audit(customer.id(), "PAYMENT_REQUESTED", b.id());
-    return new Started(view(payments.find(id, false).orElseThrow(), b), true);
+    return new Started(started(payments.find(id, false).orElseThrow(), b, clientIp), true);
+  }
+
+  /** The view plus, for an open VNPAY request, a freshly signed payment page URL. */
+  private PaymentView started(Payment p, BookingRow b, String clientIp) {
+    var v = view(p, b);
+    if (!"VNPAY".equals(p.provider()) || !"PENDING".equals(p.status()) || !vnpay.ready()) return v;
+    Instant now = Instant.now();
+    Instant until = now.plus(VNPAY_MINUTES, java.time.temporal.ChronoUnit.MINUTES);
+    if (p.expiresAt() != null && p.expiresAt().isBefore(until)) until = p.expiresAt();
+    if (!until.isAfter(now)) return v;
+    var fields = new java.util.HashMap<String, String>();
+    fields.put("vnp_Version", Vnpay.VERSION);
+    fields.put("vnp_Command", "pay");
+    fields.put("vnp_TmnCode", vnpay.tmnCode());
+    fields.put("vnp_Amount", Vnpay.amount(p.amount()));
+    fields.put("vnp_CurrCode", "VND");
+    fields.put("vnp_TxnRef", p.reference());
+    fields.put("vnp_OrderInfo", "Thanh toan don " + b.code());
+    fields.put("vnp_OrderType", "other");
+    fields.put("vnp_Locale", "vn");
+    fields.put("vnp_ReturnUrl", vnpay.returnUrl());
+    fields.put("vnp_IpAddr", clientIp == null || clientIp.contains(":") ? "127.0.0.1" : clientIp);
+    fields.put("vnp_CreateDate", Vnpay.time(now));
+    fields.put("vnp_ExpireDate", Vnpay.time(until));
+    String url = Vnpay.url(vnpay.payUrl(), vnpay.hashSecret(), fields);
+    return new PaymentView(
+        v.id(), v.bookingId(), v.bookingCode(), v.bookingStatus(), v.reference(), v.option(),
+        v.amount(), v.status(), v.reviewReason(), v.expiresAt(), v.paidAt(), v.createdAt(),
+        v.method(), null, url);
+  }
+
+  /** IPN answer in VNPAY's own format, plus the booking for the return page. */
+  public record VnpayResult(String rspCode, String message, String outcome, Long bookingId) {}
+
+  /**
+   * Handles a VNPAY result, from the IPN call or the customer's return redirect: both carry
+   * VNPAY's signature, so either may record the money; the second one finds it already done.
+   */
+  @Transactional
+  public VnpayResult vnpay(java.util.Map<String, String> fields) {
+    if (!vnpay.ready() || !Vnpay.verify(vnpay.hashSecret(), fields))
+      return new VnpayResult("97", "Invalid signature", "INVALID_SIGNATURE", null);
+    if (!vnpay.tmnCode().equals(fields.get("vnp_TmnCode")))
+      return new VnpayResult("01", "Order not found", "UNKNOWN_REFERENCE", null);
+    var found = payments.byReference("VNPAY", String.valueOf(fields.get("vnp_TxnRef")));
+    if (found.isEmpty()) return new VnpayResult("01", "Order not found", "UNKNOWN_REFERENCE", null);
+    var p = found.get();
+    BigDecimal amount;
+    try {
+      amount = Vnpay.amountOf(fields.get("vnp_Amount"));
+    } catch (RuntimeException e) {
+      return new VnpayResult("04", "Invalid amount", "AMOUNT_MISMATCH", p.bookingId());
+    }
+    if (amount.compareTo(p.amount()) != 0)
+      return new VnpayResult("04", "Invalid amount", "AMOUNT_MISMATCH", p.bookingId());
+    boolean success =
+        "00".equals(fields.get("vnp_ResponseCode"))
+            && "00".equals(fields.get("vnp_TransactionStatus"));
+    if (!success) {
+      if (!Set.of("PENDING", "EXPIRED").contains(p.status()))
+        return new VnpayResult("02", "Order already confirmed", p.status(), p.bookingId());
+      payments.failed(p.id());
+      return new VnpayResult("00", "Confirm Success", "FAILED", p.bookingId());
+    }
+    String outcome = settle(p.id(), "VNPAY-" + fields.get("vnp_TransactionNo"), amount, null);
+    if ("ALREADY_PAID".equals(outcome))
+      return new VnpayResult("02", "Order already confirmed", outcome, p.bookingId());
+    return new VnpayResult("00", "Confirm Success", outcome, p.bookingId());
   }
 
   /** Owner or staff; anyone else gets 404. */
@@ -172,7 +256,7 @@ public class PaymentService {
     if (event.account() != null
         && !event.account().isBlank()
         && !event.account().replace(" ", "").equals(bank.accountNumber())) return "IGNORED_ACCOUNT";
-    var found = payments.byReference(event.reference());
+    var found = payments.byReference("VIETQR", event.reference());
     if (found.isEmpty()) return "UNKNOWN_REFERENCE";
     if (!payments.firstEvent(found.get().id(), "VIETQR", event.eventId())) return "DUPLICATE_EVENT";
     return settle(found.get().id(), event.transaction(), event.amount(), null);
@@ -218,7 +302,7 @@ public class PaymentService {
 
   PaymentView view(Payment p, BookingRow b) {
     Transfer transfer =
-        "PENDING".equals(p.status()) && bank.ready()
+        "PENDING".equals(p.status()) && "VIETQR".equals(p.provider()) && bank.ready()
             ? new Transfer(
                 bank.bankName(),
                 bank.bankBin(),
@@ -230,7 +314,7 @@ public class PaymentService {
             : null;
     return new PaymentView(
         p.id(), b.id(), b.code(), b.status(), p.reference(), p.option(), p.amount(), p.status(),
-        p.reviewReason(), p.expiresAt(), p.paidAt(), p.createdAt(), transfer);
+        p.reviewReason(), p.expiresAt(), p.paidAt(), p.createdAt(), p.provider(), transfer, null);
   }
 
   /** First payment reference found in the transfer content, if any. */
