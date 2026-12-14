@@ -557,3 +557,50 @@ Mục `active=false` biến mất khỏi catalog công khai. Mọi thao tác ghi
 
 - `V18` (Java): bỏ ràng buộc unique không tên trên `refunds.payment_id` (một khoản có thể hoàn nhiều lần khi đổi ngày rồi hủy), thêm index.
 - `V19` (SQL): bảng `staff_hotels`; cột buồng phòng trên `rooms`; `notifications.read_at`; hình thức thanh toán `BALANCE`; mẫu email `BOOKING_CREATED`, `BOOKING_CHANGED` (dùng ở mục 17).
+
+## 17. Đổi ngày lưu trú, thanh toán phần còn lại, thông báo, phiếu xác nhận — khách hàng (14/12/2026)
+
+### Đổi ngày lưu trú
+
+Giữ nguyên loại phòng, số phòng, số khách và dịch vụ; tiền phòng tính theo **giá hiện tại** của loại phòng. Giữ phòng cũ nếu còn trống, nếu không chọn phòng khác cùng loại.
+
+- Chủ đơn: đơn `PENDING`/`CONFIRMED`, trước `freeCancelUntil`. Nhân viên của khách sạn (mục 16): `PENDING`/`CONFIRMED` bất cứ lúc nào. Ngày nhận mới từ hôm nay (giờ khách sạn), 1–30 đêm, khác ngày cũ.
+- `actions` thêm `CHANGE_DATES` khi được đổi.
+- `GET /api/v1/bookings/{id}/change-quote?checkIn=&checkOut=`: chỉ tính, không giữ phòng.
+
+```json
+{ "checkIn": "2026-12-24", "checkOut": "2026-12-26", "nights": 2, "pricePerNight": 1000000,
+  "roomsTotal": 2000000, "servicesTotal": 0, "oldTotal": 3000000, "newTotal": 2000000,
+  "paidAmount": 3000000, "extraToPay": 0, "refundAmount": 1000000,
+  "roomsNeeded": 1, "roomsFree": 1, "available": true }
+```
+
+- `POST /api/v1/bookings/{id}/change-dates` body `{ "checkIn", "checkOut" }` (CSRF): trả đơn sau khi đổi.
+  - Rẻ hơn số đã trả: mở hoàn tiền phần chênh lệch (từ khoản thanh toán mới nhất).
+  - Đắt hơn: phần thiếu là `payment.dueAmount`; khách trả bằng `BALANCE` (dưới đây) hoặc tại quầy.
+  - Đơn `PENDING`: yêu cầu chuyển khoản đang mở bị đóng (số tiền đã cũ), hạn giữ phòng giữ nguyên.
+  - `freeCancelUntil` tính lại theo ngày nhận mới. Gửi email/thông báo `BOOKING_CHANGED`.
+  - Lỗi: 400 ngày sai; 404 không phải chủ đơn/nhân viên khách sạn; 409 quá hạn, trạng thái không cho phép, loại phòng ngừng bán, hoặc `ROOM_NOT_AVAILABLE`.
+  - Đồng thời: khóa đơn rồi khóa các phòng của loại phòng theo thứ tự id, như khi đặt phòng.
+
+### Thanh toán phần còn lại (BALANCE)
+
+- `POST /api/v1/bookings/{id}/payments` nhận thêm `"option": "BALANCE"` cho đơn `CONFIRMED`/`CHECKED_IN` còn `dueAmount` > 0 (sau khi đặt cọc hoặc đổi ngày đắt hơn). Số tiền = `dueAmount`, không có hạn giữ. 409 khi không còn khoản phải trả.
+- `actions` của chủ đơn có `PAY_BALANCE` khi còn phải trả và thanh toán online đang bật.
+- `paidAmount` là tổng khoản đã áp vào đơn; `dueAmount` = tổng tiền − (đã trả − đã/đang hoàn).
+- Một khoản thanh toán có thể có nhiều lần hoàn (đổi ngày rồi hủy). Hủy đơn hoàn phần còn lại của từng khoản.
+
+### Thông báo trong web — CUSTOMER
+
+Cùng nội dung với email (mục 13), kể cả khi mail tắt. Loại thêm: `BOOKING_CREATED`, `BOOKING_CHANGED`.
+
+| Endpoint | Ghi chú |
+| --- | --- |
+| `GET /api/v1/notifications/me?page=&size=&unread=` | `id, bookingId, bookingCode, type, subject, body, createdAt, readAt`, mới nhất trước |
+| `GET /api/v1/notifications/me/unread-count` | `{ "count": 3 }` |
+| `POST /api/v1/notifications/{id}/read` | 404 nếu không phải thông báo của mình |
+| `POST /api/v1/notifications/me/read-all` | `{ "updated": 3 }` |
+
+### Phiếu xác nhận
+
+Dữ liệu đơn (mục 11) có thêm `hotel: { name, address, phone, email }`. Phiếu xác nhận/biên nhận (không phải hóa đơn VAT) do giao diện dựng từ dữ liệu đơn và in/lưu PDF bằng trình duyệt.

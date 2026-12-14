@@ -49,7 +49,11 @@ public class BookingRepository {
       Instant checkedOutAt,
       Instant cancelledAt,
       String cancellationReason,
-      Instant holdExpiresAt) {}
+      Instant holdExpiresAt,
+      long roomId,
+      String hotelAddress,
+      String hotelPhone,
+      String hotelEmail) {}
 
   private static Instant instant(Timestamp t) {
     return t == null ? null : t.toInstant();
@@ -86,10 +90,15 @@ public class BookingRepository {
               instant(r.getTimestamp("checked_out_at")),
               instant(r.getTimestamp("cancelled_at")),
               r.getString("cancellation_reason"),
-              instant(r.getTimestamp("hold_expires_at")));
+              instant(r.getTimestamp("hold_expires_at")),
+              r.getLong("room_id"),
+              r.getString("hotel_address"),
+              r.getString("hotel_phone"),
+              r.getString("hotel_email"));
 
   private static final String SELECT =
-      "select b.*, h.name hotel_name from bookings b left join hotels h on h.id=b.hotel_id";
+      "select b.*, h.name hotel_name, h.address hotel_address, h.phone hotel_phone, h.contact_email"
+          + " hotel_email from bookings b left join hotels h on h.id=b.hotel_id";
 
   public Optional<BookingRow> find(long id, boolean lock) {
     // FOR UPDATE cannot follow an outer join on PostgreSQL: lock the booking row first.
@@ -176,31 +185,50 @@ public class BookingRepository {
    * catalog's availability count.
    */
   public List<Long> lockFreeRooms(long roomType, LocalDate start, LocalDate end) {
+    return lockFreeRooms(roomType, start, end, null);
+  }
+
+  /**
+   * As above, ignoring the nights held by {@code exclude} (a booking changing its dates). Rooms
+   * the booking already uses come first so a guest keeps their room when it is still free.
+   */
+  public List<Long> lockFreeRooms(long roomType, LocalDate start, LocalDate end, Long exclude) {
     List<Long> rooms =
         db.queryForList(
             "select id from rooms where room_type_id=? and locked=false order by id for update",
             Long.class,
             roomType);
+    long other = exclude == null ? -1 : exclude;
+    List<Long> own =
+        exclude == null
+            ? List.of()
+            : db.queryForList("select room_id from booking_rooms where booking_id=?", Long.class, exclude);
     List<Long> free = new ArrayList<>();
     for (long room : rooms) {
       long busy =
           db.queryForObject(
-              "select (select count(*) from bookings b where b.room_id=? and b.status in"
+              "select (select count(*) from bookings b where b.room_id=? and b.id<>? and b.status in"
                   + " ('PENDING','CONFIRMED','CHECKED_IN') and (b.hold_expires_at is null or"
                   + " b.hold_expires_at>current_timestamp) and b.check_in<? and b.check_out>?)"
                   + " + (select count(*) from room_inventory i where i.room_id=? and"
                   + " i.stay_date>=? and i.stay_date<? and i.state<>'AVAILABLE' and"
-                  + " (i.hold_expires_at is null or i.hold_expires_at>current_timestamp))",
+                  + " (i.hold_expires_at is null or i.hold_expires_at>current_timestamp) and"
+                  + " (i.booking_room_id is null or i.booking_room_id not in (select br.id from"
+                  + " booking_rooms br where br.booking_id=?)))",
               Long.class,
               room,
+              other,
               end,
               start,
               room,
               start,
-              end);
+              end,
+              other);
       if (busy == 0) free.add(room);
     }
-    return free;
+    List<Long> ordered = new ArrayList<>(free.stream().filter(own::contains).toList());
+    free.stream().filter(r -> !own.contains(r)).forEach(ordered::add);
+    return ordered;
   }
 
   public String roomLabel(long room) {
@@ -274,6 +302,30 @@ public class BookingRepository {
             + " hold_expires_at<=current_timestamp order by hold_expires_at limit ?",
         Long.class,
         limit);
+  }
+
+  /** New stay dates and price; the caller has re-reserved the nights. */
+  public boolean changeDates(
+      long id,
+      LocalDate checkIn,
+      LocalDate checkOut,
+      long firstRoom,
+      BigDecimal pricePerNight,
+      BigDecimal total,
+      Instant arrival,
+      Instant freeUntil,
+      Collection<String> from) {
+    List<Object> args =
+        new ArrayList<>(
+            List.of(checkIn, checkOut, firstRoom, pricePerNight, total, Timestamp.from(arrival), Timestamp.from(freeUntil), id));
+    args.addAll(from);
+    return db.update(
+            "update bookings set check_in=?,check_out=?,room_id=?,price_per_night=?,total_price=?,"
+                + "check_in_at=?,free_cancel_until=? where id=? and status in ("
+                + String.join(",", Collections.nCopies(from.size(), "?"))
+                + ")",
+            args.toArray())
+        == 1;
   }
 
   /** PENDING → EXPIRED once the hold has run out. */

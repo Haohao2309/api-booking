@@ -89,14 +89,13 @@ public class PaymentDeskService {
     var first = payments.find(id, false).orElseThrow(PaymentRepository::missing);
     var b = bookings.find(first.bookingId(), true).orElseThrow(PaymentRepository::missing);
     var p = payments.find(id, true).orElseThrow();
+    var refundable = p.amount().subtract(payments.refunded(p.id()));
     if (!"PAID".equals(p.status()) || p.applied())
       throw BusinessException.conflict(
-          "Chỉ hoàn trực tiếp khoản tiền chưa áp vào đơn; khoản đã áp được hoàn khi hủy đơn");
-    long refund =
-        payments
-            .requestRefund(p, reason.strip(), admin.id())
-            .orElseThrow(() -> BusinessException.conflict("Khoản này đã có yêu cầu hoàn tiền"));
-    notifier.money(b.id(), b.code(), b.customerEmail(), "REFUND_REQUESTED", "refund:" + refund, p.amount());
+          "Chỉ hoàn trực tiếp khoản tiền chưa áp vào đơn; khoản đã áp được hoàn khi hủy hoặc đổi đơn");
+    if (refundable.signum() <= 0) throw BusinessException.conflict("Khoản này đã có yêu cầu hoàn tiền");
+    long refund = payments.requestRefund(p, refundable, reason.strip(), admin.id());
+    notifier.money(b.id(), b.code(), b.customerEmail(), "REFUND_REQUESTED", "refund:" + refund, refundable);
     userRows.audit(admin.id(), "REFUND_REQUESTED", refund);
     return view(id);
   }

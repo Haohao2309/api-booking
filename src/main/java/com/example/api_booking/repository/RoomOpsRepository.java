@@ -120,6 +120,27 @@ public class RoomOpsRepository {
         to);
   }
 
+  /** Free rooms of the type for [from, to), counting the booking's own nights as free. */
+  public int freeCount(long roomType, long booking, LocalDate from, LocalDate to) {
+    return db.queryForObject(
+        "select count(*) from rooms ro where ro.room_type_id=? and not ro.locked and not exists(select 1"
+            + " from bookings b where b.room_id=ro.id and b.id<>? and b.status in"
+            + " ('PENDING','CONFIRMED','CHECKED_IN') and (b.hold_expires_at is null or"
+            + " b.hold_expires_at>current_timestamp) and b.check_in<? and b.check_out>?) and not"
+            + " exists(select 1 from room_inventory i where i.room_id=ro.id and i.stay_date>=? and"
+            + " i.stay_date<? and i.state<>'AVAILABLE' and (i.hold_expires_at is null or"
+            + " i.hold_expires_at>current_timestamp) and (i.booking_room_id is null or"
+            + " i.booking_room_id not in (select br.id from booking_rooms br where br.booking_id=?)))",
+        Integer.class,
+        roomType,
+        booking,
+        to,
+        from,
+        from,
+        to,
+        booking);
+  }
+
   public boolean free(long room, long booking, LocalDate from, LocalDate to) {
     return db.queryForObject(
             "select count(*) from rooms ro where ro.id=? and" + FREE,

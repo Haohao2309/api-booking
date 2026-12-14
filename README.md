@@ -57,6 +57,7 @@ Chi tiết request/response ở [docs/API-CONTRACT.md](docs/API-CONTRACT.md). M�
 | Quản trị | /api/v1/admin/hotels, room-types, rooms, users, partners | ADMIN (mục 15) |
 | Vận hành | GET /api/v1/staff/hotels; GET/PUT /api/v1/housekeeping/rooms; GET/POST /api/v1/bookings/{id}/rooms/{roomId}/options, move | ADMIN, RECEPTIONIST theo khách sạn được phân công (mục 16) |
 | Catalog phụ | /api/v1/admin/services, suggestions, amenities, room-types/{id}/amenities, rooms/{id}/images, users/{id}/hotels | ADMIN (mục 16) |
+| Đổi ngày, thông báo | GET /api/v1/bookings/{id}/change-quote; POST /api/v1/bookings/{id}/change-dates; /api/v1/notifications/me (+ unread-count, read-all), POST /api/v1/notifications/{id}/read | CUSTOMER chủ đơn; đổi ngày cả nhân viên khách sạn (mục 17) |
 
 Frontend gọi GET /api/auth/csrf với credentials trước mỗi mutation, giữ cookie phiên và gửi token JSON trong X-CSRF-TOKEN. Token gắn với session, không dùng được với session khác. Giữ Spring Security XOR/BREACH handling mặc định; không dùng XSRF-TOKEN cookie đọc bằng JavaScript. CSRF token không phải access token.
 

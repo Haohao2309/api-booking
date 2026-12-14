@@ -103,5 +103,22 @@ public class BookingController {
     return ApiResponse.success("Đã đổi phòng", bookings.moveRoom(id, roomId, body.toRoomId()), 200);
   }
 
+  @GetMapping("/{id}/change-quote")
+  public Object quote(
+      @PathVariable long id,
+      @RequestParam java.time.LocalDate checkIn,
+      @RequestParam java.time.LocalDate checkOut) {
+    return ApiResponse.ok(bookings.quoteDates(id, checkIn, checkOut));
+  }
+
+  public record ChangeDatesRequest(
+      @jakarta.validation.constraints.NotNull java.time.LocalDate checkIn,
+      @jakarta.validation.constraints.NotNull java.time.LocalDate checkOut) {}
+
+  @PostMapping("/{id}/change-dates")
+  public Object changeDates(@PathVariable long id, @Valid @RequestBody ChangeDatesRequest body) {
+    return ApiResponse.success("Đã đổi ngày lưu trú", bookings.changeDates(id, body.checkIn(), body.checkOut()), 200);
+  }
+
   public record CancelRequest(@Size(max = 500) String reason) {}
 }

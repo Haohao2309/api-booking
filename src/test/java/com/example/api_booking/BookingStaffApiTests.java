@@ -156,14 +156,14 @@ class BookingStaffApiTests {
     mvc.perform(get("/api/v1/bookings").param("q", code.toLowerCase()).session(admin))
         .andExpect(jsonPath("$.data.totalItems").value(1));
     mvc.perform(get("/api/v1/bookings/{id}", id).session(reception))
-        .andExpect(jsonPath("$.data.actions").value(org.hamcrest.Matchers.contains("CONFIRM", "CANCEL", "MOVE_ROOM")));
+        .andExpect(jsonPath("$.data.actions").value(org.hamcrest.Matchers.contains("CONFIRM", "CANCEL", "MOVE_ROOM", "CHANGE_DATES")));
 
     // Not confirmed yet: no check-in.
     act(id, "check-in", reception).andExpect(status().isConflict());
     act(id, "confirm", reception)
         .andExpect(status().isOk())
         .andExpect(jsonPath("$.data.booking.status").value("CONFIRMED"))
-        .andExpect(jsonPath("$.data.actions").value(org.hamcrest.Matchers.contains("CHECK_IN", "CANCEL", "MOVE_ROOM")));
+        .andExpect(jsonPath("$.data.actions").value(org.hamcrest.Matchers.contains("CHECK_IN", "CANCEL", "MOVE_ROOM", "CHANGE_DATES")));
     assertThat(db.queryForObject(
             "select count(*) from room_inventory i join booking_rooms br on br.id=i.booking_room_id"
                 + " where br.booking_id=? and i.state='BOOKED'", Long.class, id))
@@ -194,7 +194,7 @@ class BookingStaffApiTests {
         .andExpect(status().isConflict())
         .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("Chưa tới ngày")));
     mvc.perform(get("/api/v1/bookings/{id}", id).session(reception))
-        .andExpect(jsonPath("$.data.actions").value(org.hamcrest.Matchers.contains("CANCEL", "MOVE_ROOM")));
+        .andExpect(jsonPath("$.data.actions").value(org.hamcrest.Matchers.contains("CANCEL", "MOVE_ROOM", "CHANGE_DATES")));
   }
 
   @Test

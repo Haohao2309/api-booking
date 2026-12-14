@@ -124,7 +124,11 @@ public class BookingService {
       BigDecimal roomsTotal,
       BigDecimal servicesTotal,
       List<String> actions,
-      PaymentSummary payment) {}
+      PaymentSummary payment,
+      HotelContact hotel) {}
+
+  /** Printed on the booking confirmation. */
+  public record HotelContact(String name, String address, String phone, String email) {}
 
   public record PaymentLine(
       long id,
@@ -212,11 +216,12 @@ public class BookingService {
     String note = r.note() == null || r.note().isBlank() ? null : r.note().strip();
     String name = customer.fullName() == null ? customer.email() : customer.fullName();
     long id;
+    String code = code(today);
     try {
       id =
           bookings.create(
               customer.id(), name, customer.email(), type, chosen.getFirst(), r.rooms(),
-              r.checkIn(), r.checkOut(), r.guests(), total, key, code(today), note, arrival, freeUntil,
+              r.checkIn(), r.checkOut(), r.guests(), total, key, code, note, arrival, freeUntil,
               holdUntil);
     } catch (DuplicateKeyException e) {
       // Same key sent twice at once: the other request created it.
@@ -226,6 +231,7 @@ public class BookingService {
       inventory.reserve(id, room, bookings.roomLabel(room), type.basePrice(), r.checkIn(), r.checkOut(), holdUntil);
     for (var line : lines) services.insert(id, line);
     userRows.audit(customer.id(), "BOOKING_CREATED", id);
+    notifier.booking(id, code, customer.email(), "BOOKING_CREATED");
     return new Created(detail(bookings.find(id, false).orElseThrow(), customer.id(), false), true);
   }
 
@@ -289,17 +295,31 @@ public class BookingService {
     return detail(bookings.find(id, false).orElseThrow(), actor.id(), staff);
   }
 
-  /** Full refund of each payment applied to the booking (bank transfers are paid back by hand). */
+  /** Refunds what is left of each payment applied to the booking (bank transfers are paid back by hand). */
   private void refundApplied(BookingRow b, String reason, long actor) {
-    for (var p : payments.forBooking(b.id())) {
-      if (!"PAID".equals(p.status()) || !p.applied()) continue;
-      payments
-          .requestRefund(p, "Hủy đơn: " + reason, actor)
-          .ifPresent(
-              refund ->
-                  notifier.money(
-                      b.id(), b.code(), b.customerEmail(), "REFUND_REQUESTED", "refund:" + refund, p.amount()));
+    refund(b, null, "Hủy đơn: " + reason, actor);
+  }
+
+  /**
+   * Opens refunds for {@code amount} (null: everything still refundable), newest payment first.
+   * Returns the amount actually opened.
+   */
+  private BigDecimal refund(BookingRow b, BigDecimal amount, String reason, long actor) {
+    BigDecimal left = amount;
+    BigDecimal opened = BigDecimal.ZERO;
+    var applied = payments.forBooking(b.id()).stream().filter(p -> "PAID".equals(p.status()) && p.applied()).toList();
+    for (int i = applied.size() - 1; i >= 0; i--) {
+      if (left != null && left.signum() <= 0) break;
+      var p = applied.get(i);
+      BigDecimal refundable = p.amount().subtract(payments.refunded(p.id()));
+      if (refundable.signum() <= 0) continue;
+      BigDecimal part = left == null ? refundable : refundable.min(left);
+      long refund = payments.requestRefund(p, part, reason, actor);
+      notifier.money(b.id(), b.code(), b.customerEmail(), "REFUND_REQUESTED", "refund:" + refund, part);
+      opened = opened.add(part);
+      if (left != null) left = left.subtract(part);
     }
+    return opened;
   }
 
   /**
@@ -434,6 +454,118 @@ public class BookingService {
     return detail(bookings.find(id, false).orElseThrow(), scope.user().id(), true);
   }
 
+  /**
+   * Price of the stay on new dates: same room type, room count and services; rooms at today's
+   * price. {@code extraToPay} or {@code refundAmount} is the difference with what was paid.
+   */
+  public record DateChangeQuote(
+      LocalDate checkIn,
+      LocalDate checkOut,
+      int nights,
+      BigDecimal pricePerNight,
+      BigDecimal roomsTotal,
+      BigDecimal servicesTotal,
+      BigDecimal oldTotal,
+      BigDecimal newTotal,
+      BigDecimal paidAmount,
+      BigDecimal extraToPay,
+      BigDecimal refundAmount,
+      int roomsNeeded,
+      int roomsFree,
+      boolean available) {}
+
+  private record ChangeContext(
+      BookingRow booking, BookingRepository.RoomType type, UserRepository.UserRow actor, boolean staff) {}
+
+  /**
+   * Owner: PENDING/CONFIRMED before the free-cancellation deadline. Staff of the hotel:
+   * PENDING/CONFIRMED at any time. New check-in from today (hotel time), 1–30 nights.
+   */
+  private ChangeContext changeContext(long id, LocalDate in, LocalDate out, boolean lock) {
+    var actor = users.current();
+    var b = bookings.find(id, lock).orElseThrow(BookingService::missing);
+    boolean staff = staffFor(actor, b);
+    if (!staff && b.customerId() != actor.id()) throw missing();
+    if (!CUSTOMER_CANCELLABLE.contains(b.status()))
+      throw BusinessException.conflict("Chỉ đổi ngày cho đơn chờ xác nhận hoặc đã xác nhận");
+    if (!staff && (b.freeCancelUntil() == null || !Instant.now().isBefore(b.freeCancelUntil())))
+      throw BusinessException.conflict("Đã quá hạn đổi ngày miễn phí, vui lòng liên hệ khách sạn");
+    if (b.roomTypeId() == null) throw BusinessException.conflict("Đơn cũ không theo loại phòng, vui lòng liên hệ khách sạn");
+    if (in == null || out == null) throw BusinessException.invalid("Cần ngày nhận và ngày trả phòng");
+    long nights = ChronoUnit.DAYS.between(in, out);
+    if (nights < 1 || nights > MAX_NIGHTS) throw BusinessException.invalid("Kỳ lưu trú phải từ 1 đến " + MAX_NIGHTS + " đêm");
+    if (in.isBefore(LocalDate.now(zone(b)))) throw BusinessException.invalid("Ngày nhận phòng đã qua");
+    if (in.equals(b.checkIn()) && out.equals(b.checkOut())) throw BusinessException.invalid("Ngày mới trùng ngày hiện tại");
+    var type =
+        bookings.roomType(b.roomTypeId())
+            .orElseThrow(() -> BusinessException.conflict("Loại phòng đã ngừng bán, vui lòng liên hệ khách sạn"));
+    if (b.guests() > type.capacity() * b.roomCount())
+      throw BusinessException.conflict("Sức chứa loại phòng đã thay đổi, vui lòng liên hệ khách sạn");
+    return new ChangeContext(b, type, actor, staff);
+  }
+
+  private DateChangeQuote quote(ChangeContext c, LocalDate in, LocalDate out, int free) {
+    var b = c.booking();
+    long nights = ChronoUnit.DAYS.between(in, out);
+    BigDecimal rooms = c.type().basePrice().multiply(BigDecimal.valueOf(nights * b.roomCount()));
+    BigDecimal svc =
+        services.lines(b.id()).stream().map(BookingServiceRepository.ServiceLine::subtotal).reduce(BigDecimal.ZERO, BigDecimal::add);
+    BigDecimal total = rooms.add(svc);
+    BigDecimal paid = payments.netPaid(b.id());
+    return new DateChangeQuote(
+        in, out, (int) nights, c.type().basePrice(), rooms, svc, b.totalPrice(), total, paid,
+        total.subtract(paid).max(BigDecimal.ZERO), paid.subtract(total).max(BigDecimal.ZERO),
+        b.roomCount(), free, free >= b.roomCount());
+  }
+
+  /** Read-only price and availability for new dates (no rooms are locked). */
+  public DateChangeQuote quoteDates(long id, LocalDate in, LocalDate out) {
+    var c = changeContext(id, in, out, false);
+    int free = roomOps.freeCount(c.type().id(), id, in, out);
+    return quote(c, in, out, free);
+  }
+
+  /**
+   * Moves the stay to new dates in one transaction: locks the type's rooms in id order (as booking
+   * does), re-reserves the nights (keeping the same rooms when free), reprices, and refunds what
+   * was overpaid or leaves the extra as amount due. Open payment requests of a PENDING booking
+   * are closed because their amount is outdated.
+   */
+  @Transactional
+  public BookingDetail changeDates(long id, LocalDate in, LocalDate out) {
+    var c = changeContext(id, in, out, true);
+    var b = c.booking();
+    List<Long> free = bookings.lockFreeRooms(c.type().id(), in, out, id);
+    var q = quote(c, in, out, free.size());
+    if (!q.available())
+      throw new BusinessException(
+          409, "ROOM_NOT_AVAILABLE",
+          free.isEmpty() ? "Loại phòng đã hết cho ngày mới" : "Chỉ còn " + free.size() + " phòng trống cho ngày mới");
+    List<Long> chosen = free.subList(0, b.roomCount());
+    ZoneId zone = ZoneId.of(c.type().timezone());
+    Instant arrival = in.atTime(c.type().checkInTime()).atZone(zone).toInstant();
+    inventory.release(id);
+    for (var line : roomOps.lines(id)) roomOps.deleteLine(line.lineId());
+    boolean pending = "PENDING".equals(b.status());
+    for (long room : chosen)
+      inventory.reserve(id, room, bookings.roomLabel(room), c.type().basePrice(), in, out, pending ? b.holdExpiresAt() : null);
+    if (!pending) inventory.confirm(id);
+    if (!bookings.changeDates(id, in, out, chosen.getFirst(), c.type().basePrice(), q.newTotal(), arrival,
+        arrival.minus(24, ChronoUnit.HOURS), CUSTOMER_CANCELLABLE))
+      throw BusinessException.conflict("Đơn đã đổi trạng thái, vui lòng tải lại");
+    if (pending) payments.expireOpen(id);
+    if (q.refundAmount().signum() > 0)
+      refund(b, q.refundAmount(), "Đổi ngày " + range(b.checkIn(), b.checkOut()) + " → " + range(in, out) + ": hoàn phần chênh lệch", c.actor().id());
+    notifier.money(id, b.code(), b.customerEmail(), "BOOKING_CHANGED", "changed:" + id + ":" + Instant.now().toEpochMilli(), q.newTotal());
+    userRows.audit(c.actor().id(), c.staff() ? "BOOKING_DATES_CHANGED_BY_STAFF" : "BOOKING_DATES_CHANGED", id);
+    return detail(bookings.find(id, false).orElseThrow(), c.actor().id(), c.staff());
+  }
+
+  private static String range(LocalDate in, LocalDate out) {
+    var f = DateTimeFormatter.ofPattern("dd/MM");
+    return in.format(f) + "–" + out.format(f);
+  }
+
   /** First night that can still change: arrival, or tonight once the stay has started. */
   private static LocalDate remainingFrom(BookingRow b) {
     LocalDate today = LocalDate.now(zone(b));
@@ -483,6 +615,7 @@ public class BookingService {
       if ("CHECKED_IN".equals(b.status())) out.add("CHECK_OUT");
       if (CUSTOMER_CANCELLABLE.contains(b.status())) out.add("CANCEL");
       if (MOVABLE.contains(b.status()) && remainingFrom(b).isBefore(b.checkOut())) out.add("MOVE_ROOM");
+      if (CUSTOMER_CANCELLABLE.contains(b.status()) && b.roomTypeId() != null) out.add("CHANGE_DATES");
     } else if (b.customerId() == viewer) {
       if (PaymentService.payable(b, Instant.now()) && payments.appliedTotal(b.id()).signum() == 0)
         out.add("PAY");
@@ -491,6 +624,10 @@ public class BookingService {
               && b.freeCancelUntil() != null
               && !Instant.now().isBefore(b.freeCancelUntil());
       if (CUSTOMER_CANCELLABLE.contains(b.status()) && beforeArrival && !paidLate) out.add("CANCEL");
+      if (CUSTOMER_CANCELLABLE.contains(b.status()) && b.freeCancelUntil() != null
+          && Instant.now().isBefore(b.freeCancelUntil()) && b.roomTypeId() != null) out.add("CHANGE_DATES");
+      if (Set.of("CONFIRMED", "CHECKED_IN").contains(b.status()) && bank.ready()
+          && b.totalPrice().compareTo(payments.netPaid(b.id())) > 0) out.add("PAY_BALANCE");
     }
     return out;
   }
@@ -507,7 +644,8 @@ public class BookingService {
         summary(b), b.pricePerNight(), b.note(), b.cancellationPolicy(), b.arrivalAt(),
         b.freeCancelUntil(), b.timezone(), b.confirmedAt(), b.checkedInAt(), b.checkedOutAt(),
         b.cancelledAt(), b.cancellationReason(), rooms, svc, b.totalPrice().subtract(servicesTotal),
-        servicesTotal, actions(b, viewer, staff), payment(b));
+        servicesTotal, actions(b, viewer, staff), payment(b),
+        new HotelContact(b.hotelName(), b.hotelAddress(), b.hotelPhone(), b.hotelEmail()));
   }
 
   PaymentSummary payment(BookingRow b) {
@@ -520,13 +658,14 @@ public class BookingService {
             .reduce(BigDecimal.ZERO, BigDecimal::add);
     BigDecimal refund =
         refunds.stream().map(PaymentRepository.Refund::amount).reduce(BigDecimal.ZERO, BigDecimal::add);
+    BigDecimal net = payments.netPaid(b.id());
     boolean open = Set.of("PENDING", "CONFIRMED", "CHECKED_IN").contains(b.status());
     return new PaymentSummary(
         "PENDING".equals(b.status()) ? b.holdExpiresAt() : null,
         bank.ready(),
         PaymentService.deposit(b.totalPrice()),
         paid,
-        open ? b.totalPrice().subtract(paid).max(BigDecimal.ZERO) : BigDecimal.ZERO,
+        open ? b.totalPrice().subtract(net).max(BigDecimal.ZERO) : BigDecimal.ZERO,
         refund,
         list.stream()
             .map(p -> new PaymentLine(p.id(), p.reference(), p.option(), p.amount(), p.status(),

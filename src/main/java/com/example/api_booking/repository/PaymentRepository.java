@@ -196,20 +196,37 @@ public class PaymentRepository {
     return db.query(REFUNDS + " where r.id=?", REFUND, id).stream().findFirst();
   }
 
-  /** One refund per payment (unique payment_id); returns empty when it already exists. */
-  public Optional<Long> requestRefund(Payment payment, String reason, Long by) {
-    if (!db.queryForList("select id from refunds where payment_id=?", Long.class, payment.id())
-        .isEmpty()) return Optional.empty();
-    return Optional.of(
-        InsertSupport.insert(
-            db,
-            "insert into refunds(payment_id,idempotency_key,amount,reason,requested_by)"
-                + " values(?,?,?,?,?)",
-            payment.id(),
-            "RF-" + payment.reference(),
-            payment.amount(),
-            reason,
-            by));
+  /** Amount of the payment already refunded or being refunded (failed refunds do not count). */
+  public BigDecimal refunded(long payment) {
+    return db.queryForObject(
+        "select coalesce(sum(amount),0) from refunds where payment_id=? and status<>'FAILED'",
+        BigDecimal.class,
+        payment);
+  }
+
+  /** Money kept for the booking: applied payments minus their refunds. */
+  public BigDecimal netPaid(long booking) {
+    return db.queryForObject(
+        "select coalesce(sum(p.amount),0) - coalesce((select sum(r.amount) from refunds r join payments"
+            + " p2 on p2.id=r.payment_id where p2.booking_id=? and p2.status='PAID' and"
+            + " p2.applied_to_booking=true and r.status<>'FAILED'),0) from payments p where"
+            + " p.booking_id=? and p.status='PAID' and p.applied_to_booking=true",
+        BigDecimal.class,
+        booking,
+        booking);
+  }
+
+  /** Opens a refund of {@code amount} (a payment may be refunded in several parts). */
+  public long requestRefund(Payment payment, BigDecimal amount, String reason, Long by) {
+    long n = db.queryForObject("select count(*) from refunds where payment_id=?", Long.class, payment.id());
+    return InsertSupport.insert(
+        db,
+        "insert into refunds(payment_id,idempotency_key,amount,reason,requested_by) values(?,?,?,?,?)",
+        payment.id(),
+        "RF-" + payment.reference() + (n == 0 ? "" : "-" + (n + 1)),
+        amount,
+        reason.length() > 500 ? reason.substring(0, 500) : reason,
+        by);
   }
 
   // ---- Staff desk ----
