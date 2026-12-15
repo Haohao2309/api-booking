@@ -6,6 +6,7 @@ import com.example.api_booking.dto.ServiceAdminRequest;
 import com.example.api_booking.dto.SuggestionAdminRequest;
 import com.example.api_booking.service.AccountAdminService;
 import com.example.api_booking.service.CatalogExtrasService;
+import com.example.api_booking.service.ImageUploadService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import jakarta.validation.constraints.Size;
@@ -22,10 +23,13 @@ public class AdminExtrasController {
 
   private final CatalogExtrasService extras;
   private final AccountAdminService accounts;
+  private final ImageUploadService uploads;
 
-  public AdminExtrasController(CatalogExtrasService extras, AccountAdminService accounts) {
+  public AdminExtrasController(
+      CatalogExtrasService extras, AccountAdminService accounts, ImageUploadService uploads) {
     this.extras = extras;
     this.accounts = accounts;
+    this.uploads = uploads;
   }
 
   private static ResponseEntity<?> created(String message, Object body) {
@@ -109,6 +113,14 @@ public class AdminExtrasController {
   @PutMapping("/rooms/{id}/images")
   public Object setImages(@PathVariable long id, @Valid @RequestBody ImagesRequest body) {
     return ApiResponse.success("Đã cập nhật ảnh phòng", extras.setImages(id, body.urls()), 200);
+  }
+
+  public record UploadRequest(@NotNull ImageUploadService.Purpose purpose) {}
+
+  /** Signed permission to send one photo to Cloudinary; the secret stays on the server. */
+  @PostMapping("/images/upload-ticket")
+  public Object uploadTicket(@Valid @RequestBody UploadRequest body) {
+    return ApiResponse.ok(uploads.ticket(body.purpose()));
   }
 
   @GetMapping("/users/{id}/hotels")

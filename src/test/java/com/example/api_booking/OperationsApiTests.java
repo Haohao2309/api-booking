@@ -41,7 +41,8 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
       "spring.datasource.url=jdbc:h2:mem:booking_ops;MODE=PostgreSQL;DB_CLOSE_DELAY=-1",
       "spring.datasource.driver-class-name=org.h2.Driver",
       "spring.datasource.username=sa",
-      "spring.datasource.password="
+      "spring.datasource.password=",
+      "app.cloudinary.api-secret="
     })
 @TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class OperationsApiTests {
@@ -252,5 +253,12 @@ class OperationsApiTests {
 
     json(post("/api/v1/admin/services"), reception, service).andExpect(status().isForbidden());
     mvc.perform(get("/api/v1/housekeeping/rooms").session(guest)).andExpect(status().isForbidden());
+  }
+
+  @Test
+  void photoUploadIsOffWithoutCloudinary() throws Exception {
+    json(post("/api/v1/admin/images/upload-ticket"), admin, "{\"purpose\":\"ROOM\"}")
+        .andExpect(status().isServiceUnavailable())
+        .andExpect(jsonPath("$.data.code").value("IMAGE_UPLOAD_UNAVAILABLE"));
   }
 }
