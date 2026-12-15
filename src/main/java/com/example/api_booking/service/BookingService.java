@@ -45,6 +45,7 @@ public class BookingService {
   private final BookingLifecycleRepository lifecycle;
   private final PaymentRepository payments;
   private final BankTransferSettings bank;
+  private final VnpaySettings vnpay;
   private final Notifier notifier;
   private final StaffAccess access;
   private final com.example.api_booking.repository.RoomOpsRepository roomOps;
@@ -58,6 +59,7 @@ public class BookingService {
       BookingLifecycleRepository lifecycle,
       PaymentRepository payments,
       BankTransferSettings bank,
+      VnpaySettings vnpay,
       Notifier notifier,
       StaffAccess access,
       com.example.api_booking.repository.RoomOpsRepository roomOps) {
@@ -69,6 +71,7 @@ public class BookingService {
     this.lifecycle = lifecycle;
     this.payments = payments;
     this.bank = bank;
+    this.vnpay = vnpay;
     this.notifier = notifier;
     this.access = access;
     this.roomOps = roomOps;
@@ -139,7 +142,8 @@ public class BookingService {
       String reviewReason,
       Instant expiresAt,
       Instant paidAt,
-      Instant createdAt) {}
+      Instant createdAt,
+      String method) {}
 
   public record RefundLine(
       long id,
@@ -158,6 +162,7 @@ public class BookingService {
   public record PaymentSummary(
       Instant holdExpiresAt,
       boolean onlinePaymentAvailable,
+      List<String> paymentMethods,
       BigDecimal depositAmount,
       BigDecimal paidAmount,
       BigDecimal dueAmount,
@@ -626,9 +631,17 @@ public class BookingService {
       if (CUSTOMER_CANCELLABLE.contains(b.status()) && beforeArrival && !paidLate) out.add("CANCEL");
       if (CUSTOMER_CANCELLABLE.contains(b.status()) && b.freeCancelUntil() != null
           && Instant.now().isBefore(b.freeCancelUntil()) && b.roomTypeId() != null) out.add("CHANGE_DATES");
-      if (Set.of("CONFIRMED", "CHECKED_IN").contains(b.status()) && bank.ready()
+      if (Set.of("CONFIRMED", "CHECKED_IN").contains(b.status()) && !methods().isEmpty()
           && b.totalPrice().compareTo(payments.netPaid(b.id())) > 0) out.add("PAY_BALANCE");
     }
+    return out;
+  }
+
+  /** Online payment methods configured on this server, VNPAY first. */
+  private List<String> methods() {
+    var out = new ArrayList<String>();
+    if (vnpay.ready()) out.add("VNPAY");
+    if (bank.ready()) out.add("VIETQR");
     return out;
   }
 
@@ -662,14 +675,15 @@ public class BookingService {
     boolean open = Set.of("PENDING", "CONFIRMED", "CHECKED_IN").contains(b.status());
     return new PaymentSummary(
         "PENDING".equals(b.status()) ? b.holdExpiresAt() : null,
-        bank.ready(),
+        !methods().isEmpty(),
+        methods(),
         PaymentService.deposit(b.totalPrice()),
         paid,
         open ? b.totalPrice().subtract(net).max(BigDecimal.ZERO) : BigDecimal.ZERO,
         refund,
         list.stream()
             .map(p -> new PaymentLine(p.id(), p.reference(), p.option(), p.amount(), p.status(),
-                p.reviewReason(), p.expiresAt(), p.paidAt(), p.createdAt()))
+                p.reviewReason(), p.expiresAt(), p.paidAt(), p.createdAt(), p.provider()))
             .toList(),
         refunds.stream()
             .map(r -> new RefundLine(r.id(), r.paymentId(), r.amount(), r.status(), r.reason(),

@@ -71,6 +71,10 @@ public class SecurityConfig {
                     .permitAll()
                     .requestMatchers(HttpMethod.POST, "/api/v1/payments/bank-transfers/webhook")
                     .permitAll()
+                    // VNPAY result: checked by VNPAY's signature, not by a login.
+                    .requestMatchers(
+                        HttpMethod.GET, "/api/v1/payments/vnpay/ipn", "/api/v1/payments/vnpay/return")
+                    .permitAll()
                     // Administration: hotels, room types, rooms, accounts, partners.
                     .requestMatchers("/api/v1/admin/**")
                     .hasRole("ADMIN")
