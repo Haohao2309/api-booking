@@ -26,6 +26,7 @@ public class PaymentDeskService {
   private final UserService users;
   private final UserRepository userRows;
   private final Notifier notifier;
+  private final StaffAccess access;
 
   public PaymentDeskService(
       PaymentRepository payments,
@@ -33,30 +34,32 @@ public class PaymentDeskService {
       PaymentService paymentService,
       UserService users,
       UserRepository userRows,
-      Notifier notifier) {
+      Notifier notifier,
+      StaffAccess access) {
     this.payments = payments;
     this.bookings = bookings;
     this.paymentService = paymentService;
     this.users = users;
     this.userRows = userRows;
     this.notifier = notifier;
+    this.access = access;
   }
 
   public record Settled(String result, PaymentService.PaymentView payment) {}
 
   public PageResponse<PaymentRepository.DeskPayment> payments(
       PageQuery p, String status, boolean review, String q) {
-    staff();
+    var scope = access.require();
     if (status != null && !PAYMENT_STATUSES.contains(status))
       throw BusinessException.invalid("Trạng thái thanh toán không hợp lệ");
-    return payments.desk(p, status, review, query(q));
+    return payments.desk(p, status, review, query(q), scope.hotels());
   }
 
   public PageResponse<PaymentRepository.DeskRefund> refunds(PageQuery p, String status) {
-    staff();
+    var scope = access.require();
     if (status != null && !REFUND_STATUSES.contains(status))
       throw BusinessException.invalid("Trạng thái hoàn tiền không hợp lệ");
-    return payments.refundDesk(p, status);
+    return payments.refundDesk(p, status, scope.hotels());
   }
 
   /**
@@ -86,14 +89,13 @@ public class PaymentDeskService {
     var first = payments.find(id, false).orElseThrow(PaymentRepository::missing);
     var b = bookings.find(first.bookingId(), true).orElseThrow(PaymentRepository::missing);
     var p = payments.find(id, true).orElseThrow();
+    var refundable = p.amount().subtract(payments.refunded(p.id()));
     if (!"PAID".equals(p.status()) || p.applied())
       throw BusinessException.conflict(
-          "Chỉ hoàn trực tiếp khoản tiền chưa áp vào đơn; khoản đã áp được hoàn khi hủy đơn");
-    long refund =
-        payments
-            .requestRefund(p, reason.strip(), admin.id())
-            .orElseThrow(() -> BusinessException.conflict("Khoản này đã có yêu cầu hoàn tiền"));
-    notifier.money(b.id(), b.code(), b.customerEmail(), "REFUND_REQUESTED", "refund:" + refund, p.amount());
+          "Chỉ hoàn trực tiếp khoản tiền chưa áp vào đơn; khoản đã áp được hoàn khi hủy hoặc đổi đơn");
+    if (refundable.signum() <= 0) throw BusinessException.conflict("Khoản này đã có yêu cầu hoàn tiền");
+    long refund = payments.requestRefund(p, refundable, reason.strip(), admin.id());
+    notifier.money(b.id(), b.code(), b.customerEmail(), "REFUND_REQUESTED", "refund:" + refund, refundable);
     userRows.audit(admin.id(), "REFUND_REQUESTED", refund);
     return view(id);
   }
@@ -120,14 +122,6 @@ public class PaymentDeskService {
     if (q == null || q.isBlank()) return null;
     if (q.length() > 320) throw BusinessException.invalid("Từ khóa quá dài");
     return q.strip();
-  }
-
-  private UserRepository.UserRow staff() {
-    var actor = users.current();
-    var roles = userRows.roles(actor.id());
-    if (!roles.contains("ADMIN") && !roles.contains("RECEPTIONIST"))
-      throw new BusinessException(403, "ACCESS_DENIED", "Không có quyền thực hiện");
-    return actor;
   }
 
   private UserRepository.UserRow admin() {

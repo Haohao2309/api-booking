@@ -91,6 +91,9 @@ class PaymentApiTests {
       db.update("update app_users set role=? where id=?", role, id);
       db.update("delete from user_roles where user_id=?", id);
       db.update("insert into user_roles(user_id,role_id) select ?,id from roles where name=?", id, role);
+      // Receptionists work for assigned hotels only: assign every hotel of this test database.
+      if (role.equals("RECEPTIONIST"))
+        db.update("insert into staff_hotels(user_id,hotel_id) select ?,id from hotels", id);
     }
     return (MockHttpSession)
         json(post("/api/v1/auth/login"), null, "{\"email\":\"" + email + "\",\"password\":\"password-1\"}")
@@ -173,7 +176,7 @@ class PaymentApiTests {
   void fullTransferConfirmsTheBookingAndCancellingOpensARefund() throws Exception {
     long id = book(guest, single, today.plusDays(10), today.plusDays(12));
     mvc.perform(get("/api/v1/bookings/{id}", id).session(guest))
-        .andExpect(jsonPath("$.data.actions").value(Matchers.contains("PAY", "CANCEL")))
+        .andExpect(jsonPath("$.data.actions").value(Matchers.contains("PAY", "CANCEL", "CHANGE_DATES")))
         .andExpect(jsonPath("$.data.payment.holdExpiresAt").isNotEmpty())
         .andExpect(jsonPath("$.data.payment.onlinePaymentAvailable").value(true))
         .andExpect(jsonPath("$.data.payment.depositAmount").value(870000))
@@ -217,7 +220,7 @@ class PaymentApiTests {
         .andExpect(jsonPath("$.data.payment.paidAmount").value(2900000))
         .andExpect(jsonPath("$.data.payment.dueAmount").value(0))
         .andExpect(jsonPath("$.data.payment.holdExpiresAt").doesNotExist())
-        .andExpect(jsonPath("$.data.actions").value(Matchers.contains("CANCEL")));
+        .andExpect(jsonPath("$.data.actions").value(Matchers.contains("CANCEL", "CHANGE_DATES")));
     pay(id, "FULL", "pay-key-again", guest).andExpect(status().isConflict());
 
     // Cancel before the free-cancellation deadline: full refund is opened.
@@ -229,7 +232,7 @@ class PaymentApiTests {
     assertThat(db.queryForList(
             "select template_code from notifications n join email_templates t on t.id=n.template_id"
                 + " where n.booking_id=? order by n.id", String.class, id))
-        .containsExactly("PAYMENT_RECEIVED", "REFUND_REQUESTED", "BOOKING_CANCELLED");
+        .containsExactly("BOOKING_CREATED", "PAYMENT_RECEIVED", "REFUND_REQUESTED", "BOOKING_CANCELLED");
   }
 
   @Test

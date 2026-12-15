@@ -27,7 +27,7 @@ import org.springframework.transaction.annotation.Transactional;
 public class PaymentService {
   static final BigDecimal DEPOSIT_RATE = new BigDecimal("0.30");
   static final int MAX_REQUESTS = 5;
-  static final Set<String> OPTIONS = Set.of("FULL", "DEPOSIT");
+  static final Set<String> OPTIONS = Set.of("FULL", "DEPOSIT", "BALANCE");
   private static final Pattern KEY = Pattern.compile("[A-Za-z0-9_-]{8,100}");
   /** Transfer content: banks keep letters and digits, so the reference has nothing else. */
   static final Pattern REFERENCE = Pattern.compile("WBOTT[A-Z0-9]{8}");
@@ -42,6 +42,7 @@ public class PaymentService {
   private final UserRepository userRows;
   private final BankTransferSettings bank;
   private final Notifier notifier;
+  private final StaffAccess access;
 
   public PaymentService(
       PaymentRepository payments,
@@ -50,7 +51,8 @@ public class PaymentService {
       UserService users,
       UserRepository userRows,
       BankTransferSettings bank,
-      Notifier notifier) {
+      Notifier notifier,
+      StaffAccess access) {
     this.payments = payments;
     this.bookings = bookings;
     this.inventory = inventory;
@@ -58,6 +60,7 @@ public class PaymentService {
     this.userRows = userRows;
     this.bank = bank;
     this.notifier = notifier;
+    this.access = access;
   }
 
   public record Transfer(
@@ -104,7 +107,7 @@ public class PaymentService {
     if (key == null || !KEY.matcher(key).matches())
       throw BusinessException.invalid("Idempotency-Key phải có 8–100 ký tự chữ, số, - hoặc _");
     if (option == null || !OPTIONS.contains(option))
-      throw BusinessException.invalid("Hình thức thanh toán phải là FULL hoặc DEPOSIT");
+      throw BusinessException.invalid("Hình thức thanh toán phải là FULL, DEPOSIT hoặc BALANCE");
     var b =
         bookings.find(bookingId, true)
             .filter(x -> x.customerId() == customer.id())
@@ -114,19 +117,32 @@ public class PaymentService {
     if (!bank.ready())
       throw new BusinessException(
           503, "PAYMENT_UNAVAILABLE", "Thanh toán chuyển khoản chưa được cấu hình, vui lòng thử lại sau");
-    if (!payable(b, Instant.now()))
-      throw BusinessException.conflict(
-          "EXPIRED".equals(b.status()) || "PENDING".equals(b.status())
-              ? "Đã hết thời gian giữ phòng, vui lòng đặt lại"
-              : "Đơn không còn chờ thanh toán");
-    if (payments.appliedTotal(b.id()).signum() > 0)
-      throw BusinessException.conflict("Đơn đã được thanh toán");
+    BigDecimal net = payments.netPaid(b.id());
+    BigDecimal amount;
+    Instant expires;
+    if ("BALANCE".equals(option)) {
+      // The rest of a confirmed stay: after a deposit, or after a date change that costs more.
+      if (!Set.of("CONFIRMED", "CHECKED_IN").contains(b.status()))
+        throw BusinessException.conflict("Chỉ thanh toán phần còn lại cho đơn đã xác nhận");
+      amount = b.totalPrice().subtract(net);
+      if (amount.signum() <= 0) throw BusinessException.conflict("Đơn không còn khoản phải trả");
+      expires = null;
+    } else {
+      if (!payable(b, Instant.now()))
+        throw BusinessException.conflict(
+            "EXPIRED".equals(b.status()) || "PENDING".equals(b.status())
+                ? "Đã hết thời gian giữ phòng, vui lòng đặt lại"
+                : "Đơn không còn chờ thanh toán");
+      if (payments.appliedTotal(b.id()).signum() > 0)
+        throw BusinessException.conflict("Đơn đã được thanh toán");
+      amount = "FULL".equals(option) ? b.totalPrice() : deposit(b.totalPrice());
+      expires = b.holdExpiresAt();
+    }
     if (payments.forBooking(b.id()).size() >= MAX_REQUESTS)
       throw BusinessException.conflict("Đã tạo quá nhiều yêu cầu thanh toán cho đơn này");
-    BigDecimal amount = "FULL".equals(option) ? b.totalPrice() : deposit(b.totalPrice());
     long id;
     try {
-      id = payments.create(b.id(), option, amount, reference(), key, b.holdExpiresAt());
+      id = payments.create(b.id(), option, amount, reference(), key, expires);
     } catch (DuplicateKeyException e) {
       throw BusinessException.conflict("Yêu cầu thanh toán đang được xử lý, vui lòng tải lại");
     }
@@ -137,12 +153,10 @@ public class PaymentService {
   /** Owner or staff; anyone else gets 404. */
   public PaymentView get(long id) {
     var actor = users.current();
-    boolean staff = isStaff(actor.id());
     var p = payments.find(id, false).orElseThrow(PaymentRepository::missing);
-    var b =
-        bookings.find(p.bookingId(), false)
-            .filter(x -> staff || x.customerId() == actor.id())
-            .orElseThrow(PaymentRepository::missing);
+    var b = bookings.find(p.bookingId(), false).orElseThrow(PaymentRepository::missing);
+    boolean staff = access.scope(actor).map(sc -> sc.covers(b.hotelId())).orElse(false);
+    if (!staff && b.customerId() != actor.id()) throw PaymentRepository.missing();
     return view(p, b);
   }
 
@@ -178,7 +192,7 @@ public class PaymentService {
       payments.mismatch(p.id(), received, transaction);
       return "AMOUNT_MISMATCH";
     }
-    BigDecimal paid = payments.appliedTotal(b.id());
+    BigDecimal paid = payments.netPaid(b.id());
     boolean fits = paid.add(p.amount()).compareTo(b.totalPrice()) <= 0;
     String review = null;
     switch (b.status()) {
@@ -224,11 +238,6 @@ public class PaymentService {
     if (content == null) return Optional.empty();
     var m = REFERENCE.matcher(content.toUpperCase(java.util.Locale.ROOT).replace(" ", ""));
     return m.find() ? Optional.of(m.group()) : Optional.empty();
-  }
-
-  boolean isStaff(long user) {
-    var roles = userRows.roles(user);
-    return roles.contains("ADMIN") || roles.contains("RECEPTIONIST");
   }
 
   private static String reference() {

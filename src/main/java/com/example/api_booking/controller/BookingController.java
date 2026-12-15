@@ -91,5 +91,34 @@ public class BookingController {
     return ApiResponse.success("Đã trả phòng", bookings.checkOut(id), 200);
   }
 
+  @GetMapping("/{id}/rooms/{roomId}/options")
+  public Object roomOptions(@PathVariable long id, @PathVariable long roomId) {
+    return ApiResponse.ok(bookings.roomOptions(id, roomId));
+  }
+
+  public record MoveRequest(@jakarta.validation.constraints.NotNull Long toRoomId) {}
+
+  @PostMapping("/{id}/rooms/{roomId}/move")
+  public Object moveRoom(@PathVariable long id, @PathVariable long roomId, @Valid @RequestBody MoveRequest body) {
+    return ApiResponse.success("Đã đổi phòng", bookings.moveRoom(id, roomId, body.toRoomId()), 200);
+  }
+
+  @GetMapping("/{id}/change-quote")
+  public Object quote(
+      @PathVariable long id,
+      @RequestParam java.time.LocalDate checkIn,
+      @RequestParam java.time.LocalDate checkOut) {
+    return ApiResponse.ok(bookings.quoteDates(id, checkIn, checkOut));
+  }
+
+  public record ChangeDatesRequest(
+      @jakarta.validation.constraints.NotNull java.time.LocalDate checkIn,
+      @jakarta.validation.constraints.NotNull java.time.LocalDate checkOut) {}
+
+  @PostMapping("/{id}/change-dates")
+  public Object changeDates(@PathVariable long id, @Valid @RequestBody ChangeDatesRequest body) {
+    return ApiResponse.success("Đã đổi ngày lưu trú", bookings.changeDates(id, body.checkIn(), body.checkOut()), 200);
+  }
+
   public record CancelRequest(@Size(max = 500) String reason) {}
 }

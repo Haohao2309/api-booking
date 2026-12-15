@@ -22,11 +22,44 @@ public class AccountAdminService {
   private final AccountAdminRepository accounts;
   private final UserRepository userRows;
   private final UserService users;
+  private final com.example.api_booking.repository.StaffHotelRepository staffHotels;
 
-  public AccountAdminService(AccountAdminRepository accounts, UserRepository userRows, UserService users) {
+  public AccountAdminService(
+      AccountAdminRepository accounts,
+      UserRepository userRows,
+      UserService users,
+      com.example.api_booking.repository.StaffHotelRepository staffHotels) {
     this.accounts = accounts;
     this.userRows = userRows;
     this.users = users;
+    this.staffHotels = staffHotels;
+  }
+
+  /** Hotels a receptionist works for. */
+  public java.util.List<com.example.api_booking.repository.StaffHotelRepository.HotelRef> hotels(long id) {
+    users.require("ADMIN");
+    accounts.find(id).orElseThrow(AccountAdminService::missing);
+    return staffHotels.hotels(staffHotels.hotelIds(id));
+  }
+
+  /** Replaces a receptionist's hotels; only RECEPTIONIST accounts have hotels (ADMIN sees all). */
+  @Transactional
+  public java.util.List<com.example.api_booking.repository.StaffHotelRepository.HotelRef> setHotels(
+      long id, java.util.List<Long> hotelIds) {
+    var admin = users.require("ADMIN");
+    userRows.find(id, true);
+    var target = accounts.find(id).orElseThrow(AccountAdminService::missing);
+    if (!"RECEPTIONIST".equals(target.role()))
+      throw BusinessException.conflict("Chỉ phân công khách sạn cho tài khoản Lễ tân");
+    var ids = new java.util.LinkedHashSet<>(hotelIds);
+    if (staffHotels.existing(ids) != ids.size()) throw BusinessException.invalid("Khách sạn không tồn tại");
+    staffHotels.replace(id, ids);
+    userRows.audit(admin.id(), "ACCOUNT_HOTELS_ASSIGNED", id);
+    return staffHotels.hotels(staffHotels.hotelIds(id));
+  }
+
+  static BusinessException missing() {
+    return new BusinessException(404, "ACCOUNT_NOT_FOUND", "Không tìm thấy tài khoản");
   }
 
   public PageResponse<Account> list(PageQuery p, String q, String role, Boolean enabled) {
