@@ -23,22 +23,36 @@ public class AuthService {
   private final PasswordEncoder passwordEncoder;
   private final com.example.api_booking.repository.UserRepository accounts;
   private final UserService userService;
+  private final LoginAttemptLimiter attempts;
 
   public AuthService(
       AppUserRepository users,
       PasswordEncoder passwordEncoder,
       com.example.api_booking.repository.UserRepository accounts,
-      UserService userService) {
+      UserService userService,
+      LoginAttemptLimiter attempts) {
     this.users = users;
     this.passwordEncoder = passwordEncoder;
     this.accounts = accounts;
     this.userService = userService;
+    this.attempts = attempts;
   }
 
   @Transactional
   public UserService.UserResponseDTO login(
       LoginCommand command, HttpServletRequest request, HttpServletResponse response) {
     String email = command.email().trim().toLowerCase(java.util.Locale.ROOT);
+    String address = request.getRemoteAddr();
+    var wait = attempts.acquire(email, address);
+    if (!wait.isZero()) {
+      response.setHeader("Retry-After", String.valueOf(wait.plusMillis(999).toSeconds()));
+      throw new com.example.api_booking.common.exception.BusinessException(
+          429,
+          "TOO_MANY_LOGIN_ATTEMPTS",
+          "Đăng nhập sai quá nhiều lần. Vui lòng thử lại sau "
+              + wait.plusSeconds(59).toMinutes()
+              + " phút.");
+    }
     AppUser user =
         users.findByEmailIgnoreCase(email).orElseThrow(() -> new InvalidCredentialsException());
 
@@ -52,6 +66,7 @@ public class AuthService {
     var account = accounts.find(user.getId(), true);
     if (!account.enabled() || !passwordEncoder.matches(command.password(), account.passwordHash()))
       throw new InvalidCredentialsException();
+    attempts.succeeded(email, address);
     accounts.login(user.getId());
     HttpSession session = request.getSession(true);
     request.changeSessionId();

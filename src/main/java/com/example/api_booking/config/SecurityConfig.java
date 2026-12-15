@@ -75,6 +75,10 @@ public class SecurityConfig {
                     .requestMatchers(
                         HttpMethod.GET, "/api/v1/payments/vnpay/ipn", "/api/v1/payments/vnpay/return")
                     .permitAll()
+                    // API docs page; springdoc answers 404 unless API_DOCS_ENABLED=true.
+                    .requestMatchers(
+                        HttpMethod.GET, "/swagger-ui.html", "/swagger-ui/**", "/v3/api-docs/**")
+                    .permitAll()
                     // Administration: hotels, room types, rooms, accounts, partners.
                     .requestMatchers("/api/v1/admin/**")
                     .hasRole("ADMIN")
