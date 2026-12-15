@@ -235,6 +235,10 @@ Ba endpoint công khai, mỗi endpoint có ở cả `/api/auth/...` và `/api/v1
 - `INVALID_RESET_CODE` dùng chung cho mọi trường hợp để không lộ email nào đã đăng ký. `code` sai định dạng (không đủ 6 chữ số) trả `VALIDATION_ERROR` kèm `fieldErrors.code`.
 - `verify-reset-code` chỉ để UI kiểm tra trước. `reset-password` kiểm tra lại mã và đếm lần sai giống hệt.
 
+### Giới hạn đăng nhập sai (16/12/2026)
+
+`POST /auth/login` (cả `/api/auth` và `/api/v1/auth`): sau 5 lần sai cho cùng email từ cùng địa chỉ IP trong 15 phút, trả 429 `TOO_MANY_LOGIN_ATTEMPTS` kèm header `Retry-After` (giây), kể cả khi mật khẩu đúng. Hết 15 phút tính từ lần đầu thì thử lại được; đăng nhập đúng sẽ xóa số đếm. Email chưa đăng ký bị giới hạn giống hệt. Đổi bằng `LOGIN_MAX_ATTEMPTS`, `LOGIN_WINDOW_MINUTES`.
+
 ## 8. Tài khoản của tôi (22/11/2026)
 
 Cần đăng nhập (mọi vai trò). PATCH/PUT gửi CSRF. Response dùng envelope.

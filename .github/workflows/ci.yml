@@ -26,23 +26,43 @@ jobs:
           distribution: temurin
           java-version: '21'
           cache: maven
-      - name: Unit and security tests, package
+      - name: Unit, API and permission tests, coverage floor, package
         run: bash ./mvnw --batch-mode verify
-      - name: Start with PostgreSQL and check health
+      - name: Keep the coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-report
+          path: target/site/jacoco
+          if-no-files-found: ignore
+      - name: Start with PostgreSQL and run the Postman collection
         env:
           DB_USERNAME: booking
           DB_PASSWORD: ci-only-password
           DB_URL: jdbc:postgresql://localhost:5432/booking
+          PGPASSWORD: ci-only-password
+          ADMIN_EMAIL: ci-admin@example.test
+          ADMIN_PASSWORD: ci-only-password
         run: |
           java -jar target/api-booking-0.0.1-SNAPSHOT.jar > /tmp/booking-api.log 2>&1 &
           api_pid=$!
           trap 'kill "$api_pid" 2>/dev/null || true' EXIT
+          healthy=
           for attempt in $(seq 1 60); do
             if curl --fail --silent http://localhost:8080/api/health | grep -q '"UP"'; then
-              exit 0
+              healthy=yes
+              break
             fi
             if ! kill -0 "$api_pid" 2>/dev/null; then break; fi
             sleep 2
           done
-          cat /tmp/booking-api.log
-          exit 1
+          if [ -z "$healthy" ]; then
+            cat /tmp/booking-api.log
+            exit 1
+          fi
+          db="psql -h localhost -U booking -d booking -v ON_ERROR_STOP=1 --quiet"
+          $db -f scripts/dev/seed-catalog.sql
+          $db -v email="$ADMIN_EMAIL" -v password="$ADMIN_PASSWORD" -f scripts/ci/api-test-admin.sql
+          npx --yes newman@6.2.3 run postman/web-booking-api.postman_collection.json \
+            -e postman/local.postman_environment.json \
+            --env-var adminEmail="$ADMIN_EMAIL" --env-var adminPassword="$ADMIN_PASSWORD"
