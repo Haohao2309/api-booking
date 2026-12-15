@@ -639,3 +639,20 @@ Trang `/payments/vnpay/return` của giao diện chuyển nguyên query string V
 ### Hoàn tiền
 
 Như VietQR: lễ tân/ADMIN hoàn trên cổng quản trị VNPAY (merchantv2) rồi bấm hoàn tất ở trang đối soát. Chưa gọi API hoàn tiền của VNPAY.
+
+## 19. Tải ảnh lên Cloudinary — ADMIN (16/12/2026)
+
+`POST /api/v1/admin/images/upload-ticket` (ADMIN, cần CSRF), body `{ "purpose": "ROOM|SERVICE|SUGGESTION" }`. Mỗi lần gọi dùng cho **một** ảnh:
+
+```json
+{
+  "uploadUrl": "https://api.cloudinary.com/v1_1/<cloud>/image/upload",
+  "fields": { "allowed_formats": "jpg,png,webp", "api_key": "…", "asset_folder": "stayly/rooms", "public_id": "stayly/rooms/<uuid>", "signature": "…", "timestamp": "…", "transformation": "c_limit,h_1600,w_1600,q_auto" },
+  "maxBytes": 10485760
+}
+```
+
+1. Trình duyệt gửi `multipart/form-data` gồm nguyên `fields` và `file` tới `uploadUrl` (không kèm cookie). Sửa bất kỳ trường nào thì Cloudinary từ chối vì sai chữ ký; chữ ký có hạn 1 giờ.
+2. Cloudinary trả `secure_url`; frontend lưu đường dẫn đó qua `PUT /admin/rooms/{id}/images` hoặc `imageUrl` của dịch vụ/gợi ý (mục 16). Chưa lưu thì ảnh chưa gắn vào đâu.
+
+Lỗi: 400 `purpose` sai; 401/403 không phải ADMIN; 503 `IMAGE_UPLOAD_UNAVAILABLE` khi thiếu `CLOUDINARY_*`. Dán đường dẫn `https://` vẫn dùng được như cũ. `maxBytes` do frontend kiểm tra trước khi gửi. Không có migration.
