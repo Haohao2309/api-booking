@@ -1,5 +1,6 @@
 package com.example.api_booking.service;
 
+import com.example.api_booking.common.exception.BusinessException;
 import com.example.api_booking.dto.RegisterRequest;
 import com.example.api_booking.entity.AppUser;
 import com.example.api_booking.entity.UserRole;
@@ -47,7 +48,7 @@ public class AuthService {
     }
 
     if (!user.isEnabled())
-      throw new com.example.api_booking.common.exception.BusinessException(
+      throw new BusinessException(
           403, "ACCOUNT_LOCKED", "Tài khoản đã bị khóa");
     var account = accounts.find(user.getId(), true);
     if (!account.enabled() || !passwordEncoder.matches(command.password(), account.passwordHash()))

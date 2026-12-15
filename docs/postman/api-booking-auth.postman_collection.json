@@ -1,0 +1,197 @@
+{
+  "info": {
+    "name": "API Booking - Auth (local)",
+    "description": "Luồng xác thực bằng session cookie + CSRF.\n\nScript cấp collection tự lấy CSRF token mới trước mỗi request POST/PUT/PATCH/DELETE và gắn header X-CSRF-TOKEN, nên không cần copy token thủ công. Request có tên chứa \"[no-csrf]\" sẽ bỏ qua bước này để kiểm tra case lỗi.\n\nChạy theo thứ tự từ trên xuống (Run collection). Chỉ dùng với backend local.",
+    "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
+  },
+  "variable": [
+    { "key": "baseUrl", "value": "http://localhost:8080" },
+    { "key": "email", "value": "postman-test@local.test" },
+    { "key": "password", "value": "Test@12345" }
+  ],
+  "event": [
+    {
+      "listen": "prerequest",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Tự lấy CSRF token cho mọi request thay đổi dữ liệu.",
+          "const method = pm.request.method.toUpperCase();",
+          "const needsCsrf = !['GET', 'HEAD', 'OPTIONS'].includes(method);",
+          "if (needsCsrf && !pm.info.requestName.includes('[no-csrf]')) {",
+          "  pm.sendRequest({ url: pm.variables.get('baseUrl') + '/api/auth/csrf', method: 'GET' }, (err, res) => {",
+          "    if (err || res.code !== 200) { console.error('Không lấy được CSRF token', err || res.code); return; }",
+          "    const token = res.json().token;",
+          "    pm.collectionVariables.set('csrf', token);",
+          "    pm.request.headers.upsert({ key: 'X-CSRF-TOKEN', value: token });",
+          "  });",
+          "}"
+        ]
+      }
+    },
+    {
+      "listen": "test",
+      "script": {
+        "type": "text/javascript",
+        "exec": [
+          "// Mọi response JSON phải theo khuôn { success, message, data, status }.",
+          "if ((pm.response.headers.get('Content-Type') || '').includes('json') && pm.info.requestName !== '00 Health') {",
+          "  pm.test('Body theo khuôn ApiResponse', () => {",
+          "    const b = pm.response.json();",
+          "    if (pm.info.requestName.startsWith('01 ')) return; // /api/auth/csrf trả { headerName, token }",
+          "    pm.expect(b).to.have.all.keys('success', 'message', 'data', 'status');",
+          "    pm.expect(b.status).to.eql(pm.response.code);",
+          "  });",
+          "}"
+        ]
+      }
+    }
+  ],
+  "item": [
+    {
+      "name": "00 Health",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/health" },
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+        "pm.test('200 UP', () => { pm.response.to.have.status(200); pm.expect(pm.response.json().status).to.eql('UP'); });"
+      ] } }]
+    },
+    {
+      "name": "01 Get CSRF token",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/auth/csrf" },
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+        "pm.test('200 và có token', () => {",
+        "  pm.response.to.have.status(200);",
+        "  const b = pm.response.json();",
+        "  pm.expect(b.headerName).to.eql('X-CSRF-TOKEN');",
+        "  pm.expect(b.token).to.be.a('string').and.not.empty;",
+        "  pm.collectionVariables.set('csrf', b.token);",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "02 Register (201, hoặc 409 nếu đã có)",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/api/v1/auth/register",
+        "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\",\n  \"confirmPassword\": \"{{password}}\",\n  \"fullName\": \"Postman Test\"\n}" }
+      },
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+        "pm.test('201 Created hoặc 409 EMAIL_ALREADY_REGISTERED', () => {",
+        "  pm.expect(pm.response.code).to.be.oneOf([201, 409]);",
+        "  if (pm.response.code === 201) pm.expect(pm.response.json().data.role).to.eql('CUSTOMER');",
+        "  else pm.expect(pm.response.json().data.code).to.eql('EMAIL_ALREADY_REGISTERED');",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "03 Login sai mật khẩu → 401",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/api/v1/auth/login",
+        "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"wrong-password\"\n}" }
+      },
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+        "pm.test('401 INVALID_CREDENTIALS', () => {",
+        "  pm.response.to.have.status(401);",
+        "  pm.expect(pm.response.json().data.code).to.eql('INVALID_CREDENTIALS');",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "04 Login",
+      "request": {
+        "method": "POST",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/api/v1/auth/login",
+        "body": { "mode": "raw", "raw": "{\n  \"email\": \"{{email}}\",\n  \"password\": \"{{password}}\"\n}" }
+      },
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+        "pm.test('200 và trả user', () => {",
+        "  pm.response.to.have.status(200);",
+        "  pm.expect(pm.response.json().data.email).to.eql(pm.variables.get('email'));",
+        "});",
+        "pm.test('Không trả password hash', () => {",
+        "  pm.expect(pm.response.text().toLowerCase()).to.not.include('password');",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "05 Get my profile (cần đăng nhập)",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/users/me" },
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+        "pm.test('200 và đúng user', () => {",
+        "  pm.response.to.have.status(200);",
+        "  pm.expect(pm.response.json().data.email).to.eql(pm.variables.get('email'));",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "06 Update profile [no-csrf] → 403",
+      "request": {
+        "method": "PATCH",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/api/v1/users/me",
+        "body": { "mode": "raw", "raw": "{\n  \"phone\": \"0901234567\"\n}" }
+      },
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+        "pm.test('403 khi thiếu CSRF token', () => {",
+        "  pm.response.to.have.status(403);",
+        "  pm.expect(pm.response.json().data.code).to.eql('ACCESS_DENIED_OR_CSRF_INVALID');",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "07 Update profile",
+      "request": {
+        "method": "PATCH",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/api/v1/users/me",
+        "body": { "mode": "raw", "raw": "{\n  \"fullName\": \"Postman Đã Sửa\",\n  \"phone\": \"0901234567\"\n}" }
+      },
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+        "pm.test('200 và đã cập nhật', () => {",
+        "  pm.response.to.have.status(200);",
+        "  const d = pm.response.json().data;",
+        "  pm.expect(d.fullName).to.eql('Postman Đã Sửa');",
+        "  pm.expect(d.phone).to.eql('0901234567');",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "08 Update profile sai phone → 400",
+      "request": {
+        "method": "PATCH",
+        "header": [{ "key": "Content-Type", "value": "application/json" }],
+        "url": "{{baseUrl}}/api/v1/users/me",
+        "body": { "mode": "raw", "raw": "{\n  \"phone\": \"abc\"\n}" }
+      },
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+        "pm.test('400 VALIDATION_ERROR có fieldErrors.phone', () => {",
+        "  pm.response.to.have.status(400);",
+        "  const d = pm.response.json().data;",
+        "  pm.expect(d.code).to.eql('VALIDATION_ERROR');",
+        "  pm.expect(d.fieldErrors).to.have.property('phone');",
+        "});"
+      ] } }]
+    },
+    {
+      "name": "09 Logout",
+      "request": { "method": "POST", "url": "{{baseUrl}}/api/v1/auth/logout" },
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+        "pm.test('200', () => pm.response.to.have.status(200));"
+      ] } }]
+    },
+    {
+      "name": "10 Get my profile sau logout → 401",
+      "request": { "method": "GET", "url": "{{baseUrl}}/api/v1/users/me" },
+      "event": [{ "listen": "test", "script": { "type": "text/javascript", "exec": [
+        "pm.test('401 AUTHENTICATION_REQUIRED', () => {",
+        "  pm.response.to.have.status(401);",
+        "  pm.expect(pm.response.json().data.code).to.eql('AUTHENTICATION_REQUIRED');",
+        "});"
+      ] } }]
+    }
+  ]
+}
