@@ -35,6 +35,16 @@ jobs:
           name: coverage-report
           path: target/site/jacoco
           if-no-files-found: ignore
+      - name: Business rules and concurrency on PostgreSQL
+        env:
+          TEST_DB_URL: jdbc:postgresql://localhost:5432/booking_test
+          TEST_DB_DRIVER: org.postgresql.Driver
+          TEST_DB_USERNAME: booking
+          TEST_DB_PASSWORD: ci-only-password
+          PGPASSWORD: ci-only-password
+        run: |
+          createdb -h localhost -U booking booking_test
+          bash ./mvnw --batch-mode test "-Dtest=*BusinessTests"
       - name: Start with PostgreSQL and run the Postman collection
         env:
           DB_USERNAME: booking
