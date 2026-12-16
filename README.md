@@ -8,6 +8,7 @@ Spring Boot 4.1.1, Java target 21, Maven Wrapper, PostgreSQL. Repository fronten
 
 - [Quy trình phát triển View–Model–Controller](docs/QUY-TRINH-PHAT-TRIEN-CHUC-NANG.md).
 - [Kiểm thử](docs/KIEM-THU.md): unit test, test API, độ phủ, Postman, Swagger, kiểm thử tải.
+- [Quy trình viết test](docs/QUY-TRINH-VIET-TEST.md) và [quy tắc nghiệp vụ – test](docs/NGHIEP-VU-VA-TEST.md).
 - [Hợp đồng response và phân trang](docs/API-CONTRACT.md): quy chuẩn mục tiêu `{success, message, data, status}`; mọi danh sách phân trang server. Runtime hiện chưa chuyển đổi sang hợp đồng này.
 - [Mẫu bàn giao chức năng](docs/templates/FEATURE-REPORT.md).
 - [Bản ghi đồng bộ quy chuẩn](docs/changes/2026-11-02-quy-chuan-va-tai-lieu-ban-giao.md).
