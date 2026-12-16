@@ -76,3 +76,16 @@ jobs:
           npx --yes newman@6.2.3 run postman/web-booking-api.postman_collection.json \
             -e postman/local.postman_environment.json \
             --env-var adminEmail="$ADMIN_EMAIL" --env-var adminPassword="$ADMIN_PASSWORD"
+  image:
+    runs-on: ubuntu-latest
+    env:
+      DB_PASSWORD: ci-only-password
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the image and start it with PostgreSQL
+        run: docker compose up -d --build --wait --wait-timeout 180 api
+      - name: Check health
+        run: curl --fail --silent http://localhost:8080/api/health | grep -q '"UP"'
+      - name: Backend log
+        if: failure()
+        run: docker compose logs api

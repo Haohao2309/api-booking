@@ -1,0 +1,4 @@
+# Only pom.xml and src are needed; secrets in .env never enter the build.
+*
+!pom.xml
+!src

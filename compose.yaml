@@ -1,3 +1,5 @@
+# Whole system:   docker compose up -d --build --wait
+# Database only:  docker compose up -d --wait postgres
 services:
   postgres:
     image: postgres:17
@@ -14,5 +16,37 @@ services:
       interval: 5s
       timeout: 5s
       retries: 10
+  api:
+    build: .
+    image: api-booking:local
+    depends_on:
+      postgres:
+        condition: service_healthy
+    # Mail, payment and Cloudinary settings; the values below win over the file.
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      PORT: 8080
+      DB_URL: jdbc:postgresql://postgres:5432/${DB_NAME:-booking}
+      DB_USERNAME: ${DB_USERNAME:-booking}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      FRONTEND_ORIGINS: http://localhost:${WEB_PORT:-5173}
+      VNPAY_RETURN_URL: http://localhost:${WEB_PORT:-5173}/payments/vnpay/return
+      # Requests arrive through Nginx in the web container.
+      FORWARD_HEADERS_STRATEGY: native
+    ports:
+      - "127.0.0.1:${PORT:-8080}:8080"
+    restart: unless-stopped
+  web:
+    # Folder of the web-booking repository.
+    build: ${WEB_DIR:-../web-booking}
+    image: web-booking:local
+    depends_on:
+      api:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${WEB_PORT:-5173}:8080"
+    restart: unless-stopped
 volumes:
   booking_postgres:
