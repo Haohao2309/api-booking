@@ -44,6 +44,33 @@ Nếu dùng database riêng: tạo database/user trước, sửa DB_URL/DB_USERN
 
 Trên Linux/macOS: export các biến DB_URL, DB_USERNAME, DB_PASSWORD (và các tùy chọn cần thiết), chạy `docker compose up -d --wait postgres` nếu dùng Compose, rồi `bash ./mvnw spring-boot:run`. Các lệnh Maven bên dưới dùng `bash ./mvnw` thay `./mvnw.cmd`.
 
+## Chạy cả hệ thống bằng Docker
+
+Chỉ cần Docker Desktop, không cần JDK hay Node. Trong `.env` đặt `DB_PASSWORD` và `WEB_DIR` (thư mục repository web-booking, tính từ thư mục này hoặc đường dẫn đầy đủ), rồi chạy:
+
+```powershell
+docker compose up -d --build --wait
+```
+
+| Địa chỉ | Là gì |
+| --- | --- |
+| http://localhost:5173 | Website (Nginx); `/api` được chuyển sang backend |
+| http://localhost:8080 | Backend, dùng cho Postman và Swagger |
+| localhost:5433 | PostgreSQL (đổi bằng `DB_PORT`) |
+
+- Đang chạy backend bằng Maven hoặc frontend bằng Vite thì tắt trước vì trùng cổng, hoặc đổi `PORT`, `WEB_PORT`.
+- Máy đã cài PostgreSQL ở 5432 thì đặt `DB_PORT=5433`. Backend trong Docker không dùng `DB_URL`, `FRONTEND_ORIGINS`, `VNPAY_RETURN_URL` của `.env`: `compose.yaml` tự đặt. Các giá trị mail, thanh toán, Cloudinary vẫn lấy từ `.env`.
+- Database trong Docker tách riêng với PostgreSQL cài trên máy; lần đầu chưa có khách sạn nào. Nạp dữ liệu thử:
+
+```powershell
+docker compose cp scripts/dev/seed-catalog.sql postgres:/tmp/seed.sql
+docker compose exec postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -v ON_ERROR_STOP=1 -f /tmp/seed.sql'
+```
+
+Xem log: `docker compose logs -f api`. Dừng: `docker compose down` (giữ dữ liệu; thêm `-v` là xóa database). Chỉ chạy database: `docker compose up -d --wait postgres`.
+
+Cấu hình này dành cho máy local: chỉ mở cổng trên 127.0.0.1 và dùng HTTP. Khi lên server cần HTTPS, `SESSION_COOKIE_SECURE=true` và địa chỉ web thật thay cho localhost.
+
 ## Endpoint
 
 Chi tiết request/response ở [docs/API-CONTRACT.md](docs/API-CONTRACT.md). Mọi response dùng envelope `{ success, message, data, status }`; danh sách phân trang server.
@@ -95,6 +122,6 @@ Docker volume booking_postgres giữ dữ liệu khi dừng container. `docker c
 
 Test dùng H2 riêng với PostgreSQL compatibility mode, không cần Docker hoặc DB_PASSWORD. Kiểm tra health không lộ dữ liệu, JSON 401, CSRF round trip/session isolation, CORS allowlist và phân quyền admin/lễ tân/khách bằng controller chỉ tồn tại trong test. H2 không thay thế kiểm thử PostgreSQL về SQL/transaction.
 
-GitHub Actions chạy verify trên Java 21; sau đó chạy jar thật với PostgreSQL 17 service và chờ /api/health UP. GitHub Actions không publish/deploy ứng dụng.
+GitHub Actions chạy verify trên Java 21; sau đó chạy jar thật với PostgreSQL 17 service và chờ /api/health UP. Job `image` build Docker image và chạy thử với PostgreSQL. GitHub Actions không publish/deploy ứng dụng.
 
 Tài liệu tham chiếu: https://docs.spring.io/spring-security/reference/servlet/exploits/csrf.html (CSRF endpoint và SPA), https://docs.spring.io/spring-boot/system-requirements.html.
